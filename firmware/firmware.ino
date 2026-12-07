@@ -71,6 +71,8 @@
 #include "src/core/brew_advisor.h"
 #include "src/core/taste_model.h"
 #include "src/core/pour_segmenter.h"
+#include "src/core/esp_guide.h"
+#include "src/core/pour_guide.h"
 
 // Idioma de la pantalla (Menú -> Language). Los mensajes del monitor serie siguen en español.
 bool uiEnglish = true;
@@ -600,20 +602,21 @@ enum class R2State : uint8_t { Off, Scanning, Connecting, Ready, Measuring, Fail
 // toca sin querer). Tara en dos capas: server y V60. Antes, los granos (vaso dosificador); tras el V60, el
 // café molido. Beans y Ground van al final para no cambiar el número de los pasos en las trazas guardadas:
 // el orden real es Ready, Cup, Beans, Server, Dripper, Ground, Bloom, Brew, Drawdown, Yield, Summary.
-enum class GuideStep : uint8_t { Ready, Server, Dripper, Bloom, Brew, Drawdown, Yield, Summary, Beans, Ground, Cup };
-GuideStep guideStep                      = GuideStep::Ready;
+using GuideStep = core::GuideStep;               // pasos del pour-over (src/core/pour_guide.h)
+core::PourGuide pourGuide;                       // el pour-over guiado del núcleo
+GuideStep& guideStep                     = pourGuide.state().step;
 // Espresso guiado en máquina manual (48_guia_espresso.ino); con el puente BooKoo y la cafetera conectada
 // manda la cafetera y no se usa
 // AeroPress guiado (mismo motor, 48_guia_espresso.ino): los pasos de la dosis son los del espresso
-enum class EspStep : uint8_t { Recipe, DoserCup, Beans, GrinderCup, Ground, Puck, Cup, Shot, Summary,
-                               AeroCup, AeroBrewer, AeroWater, AeroSteep, AeroPlunge, AeroYield, AeroSummary };
-EspStep espStep                          = EspStep::Recipe;
+using EspStep = core::EspStep;                   // pasos (src/core/esp_guide.h)
+core::EspGuide espGuide;                         // la guía de espresso y AeroPress del núcleo
+EspStep& espStep                         = espGuide.state().step;
 float aeroDoseGrams                      = 15.0f;
 float aeroRatio                          = 15.0f;  // agua = dosis x ratio
 uint16_t aeroSteepSec                    = 120;    // infusión hasta prensar, desde el primer agua
 uint8_t aeroTempC                        = 90;
 bool aeroInverted                        = false;
-pourseg::Segmenter pourSegmenter;                 // vertidos y toques de la tetera (src/pour_segmenter)
+pourseg::Segmenter& pourSegmenter = pourGuide.segmenter();   // vertidos y toques (el del pour-over del núcleo)
 float pourRatio                          = 16.0f; // receta: agua objetivo = dosis x ratio
 float bloomFactor                        = 2.0f;  // agua del bloom de referencia = dosis x factor
 static constexpr float POUR_RATIO_MIN    = 10.0f;

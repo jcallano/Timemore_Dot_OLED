@@ -298,11 +298,11 @@ Todo el firmware está en [`firmware/`](../firmware/); la carpeta y la pestaña 
 | `25_led.ino` | LED RGB de estado |
 | `30_storage.ino` | NVS (básculas vinculadas, dosis, anillo de pour-overs), PSRAM, borrar el historial y báscula simulada (`=`, `+`, `*`) |
 | `40_brew.ino` | Caudal, ciclo del shot y muestreo del pour-over a 2 Hz |
-| `41_guia.ino` | Pour-over guiado: pasos con el encoder, tara en capas, arranque con el primer chorro, yield |
+| `41_guia.ino` | Pour-over guiado: anfitrión de la guía del núcleo (`src/core/pour_guide.*`): báscula, tara, cronómetro, traza y guardado; receta en la pantalla inicial y tabla de tiempos |
 | `45_espresso.ino` | Modo espresso: receta, ciclo del shot (preinfusión, corte, goteo), historial de shots en la NVS y demo `e` |
 | `46_extraccion.ino` | TDS, bebida, EY, molino, bolsas, sabor, perfiles y redes del gusto |
 | `47_trazas.ino` | Trazas a 10 Hz: PSRAM, LittleFS y volcado CSV por serie |
-| `48_guia_espresso.ino` | Espresso y AeroPress guiados: pasos, vasos recordados, retención, agua, infusión, prensado y bebida |
+| `48_guia_espresso.ino` | Espresso y AeroPress guiados: anfitrión de la guía del núcleo (`src/core/esp_guide.*`): báscula, tara, shot, cronómetro, NVS; receta en la pantalla inicial |
 | `50_ble_scale.ino` | Bluetooth: Dot y BooKoo Mini (tramas, tara, cola de muestras, vinculación, escaneo y conexión no bloqueante) |
 | `55_bookoo_bridge.ino` | Puente BooKoo: servidor GATT, anuncio, envío a la cafetera y sus comandos |
 | `77_compartir.ino` | Enviar pour-overs a Beanconqueror: WiFi, QR en la OLED, servidor web y cada café en el formato de importación |
@@ -318,7 +318,7 @@ Todo el firmware está en [`firmware/`](../firmware/); la carpeta y la pestaña 
 | `src/core/pour_segmenter.*` | **Módulo puro**: vertidos y toques de la tetera |
 | `src/core/bookoo_protocol.*` | **Módulo puro**: tramas BooKoo, en los dos sentidos (puente: peso, comandos de la cafetera y anuncio; cliente de la Mini: lectura del peso y órdenes) |
 | `src/core/selftest.*` | Autotest de los módulos puros (orden `x`) |
-| `src/core/` | **Núcleo común** con el panel de 7" (`Timemore_Dot_Core`): los módulos puros de arriba más `difluid_protocol`, `tds_sampler`, `brew_advisor` y `taste_model`. Es una copia: no se edita aquí, se trae del repo del núcleo con `tools/sync_core.ps1` (su versión, en `src/core/CORE_VERSION`) |
+| `src/core/` | **Núcleo común** con el panel de 7" (`Timemore_Dot_Core`): los módulos puros de arriba más `difluid_protocol`, `tds_sampler`, `brew_advisor`, `taste_model` y las guías `pour_guide` y `esp_guide`, que el firmware maneja como anfitrión. Es una copia: no se edita aquí, se trae del repo del núcleo con `tools/sync_core.ps1` (su versión, en `src/core/CORE_VERSION`) |
 | `../tools/sync_core.ps1` | (fuera del sketch) Copia el núcleo común en `firmware/src/core` y anota su versión; `-Check` solo dice qué cambiaría |
 | `partitions.csv` | Tabla de particiones de 8 MB |
 | `../tools/oled_capture.js` | (fuera del sketch) Convierte los volcados de pantalla de la orden `s` en PNG |

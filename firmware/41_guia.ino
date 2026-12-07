@@ -1,88 +1,63 @@
 // ============================================================================
-// POUR-OVER GUIADO
-//   Listo -> Vaso -> Granos -> Server -> V60 -> Café molido -> Bloom -> Vertidos -> Drawdown -> Yield -> Resumen
-// Controles, iguales en todos los pasos de pesar (Vaso, Granos, Server, V60, Café molido):
-//   - Al entrar en el paso la báscula se tara sola (el objeto de ese paso va encima de lo anterior).
-//   - GIRAR a la derecha GUARDA lo que marca la báscula y avanza. Si el peso se mueve, espera a que se
-//     quede quieto (como mucho 3 s) y avanza solo. Volver atrás y girar otra vez lo pesa de nuevo.
-//   - 1 CLIC = tara (por si la báscula no estaba a cero o se puso algo de más).
-//   - Vaso, Granos y Café molido son opcionales (con ~0 g se saltan); Server y V60 no dejan avanzar vacíos.
-//   - Café molido: con el café ya en el V60, la tara no se hace (lo borraría con el filtro ya mojado).
-// Tara en capas sobre la tara por software de siempre (softwareTareOffset): se guardan los brutos del
-// server (serverRawGrams) y del V60 (dripperEmptyRawGrams); al quitar el V60, la bebida = bruto - server.
-// El Server se tara contra la báscula vacía de Listo (no hace falta quitar el vaso antes de girar).
-// Granos - café molido = retención del molino. El café molido (o los granos) es la dosis real: el agua
-// objetivo y el bloom se recalculan con ella.
-// El cronómetro arranca solo con el primer chorro que deja agua (no con un toque de la tetera) y para al
-// pasar a Yield, que es cuando se guarda el pour-over.
+// POUR-OVER GUIADO: ANFITRIÓN DE LA GUÍA DEL NÚCLEO
+// La guía (pasos con el encoder, tara en capas, arranque con el primer chorro, vertidos y toques, marcas del
+// bloom y del vertido, deshacer, yield y puntos de no retorno) está en el núcleo común:
+// src/core/pour_guide.* (core::PourGuide, sin pantalla ni hardware).
+// Aquí está lo propio del OLED:
+//   - el anfitrión (OledPourHost): báscula, tara, cronómetro, traza, guardado, LED y registro por serie;
+//   - la receta editable en la pantalla inicial, sus nombres en pantalla y el LED;
+//   - la tabla de tiempos de cada pour-over en la NVS y la retención media del molino (del historial);
+//   - los nombres con los que se conocía la guía en el firmware (guideStep, brewStartMs, guideBeansG...),
+//     como referencias al estado del núcleo, para que las pantallas (82_pantalla_guia.ino) no cambien.
 // Pestaña del sketch: el IDE la concatena tras firmware.ino (orden alfabético).
 // ============================================================================
 
 bool r2Paired();
 void storeMeasuredBeverage(uint16_t pourId, float bev, float waterG, float doseG);
 
-static constexpr uint32_t GUIDE_STEP_LOCK_MS  = 350;    // un giro rápido no salta varios pasos
-static constexpr float    GUIDE_START_GAIN_G  = 2.0f;   // agua que arranca el cronómetro
-static constexpr float    GUIDE_STABLE_BAND_G = 0.3f;   // "estable": el bruto no se mueve más que esto
-static constexpr uint32_t GUIDE_STABLE_MS     = 700;    // ... durante este tiempo
-
-float guidePrevTareOffset   = 0.0f;   // tara de antes del server (para deshacer y para volver a Listo)
-float serverRawGrams        = 0.0f;   // bruto con el server vacío
-float dripperRawGrams       = 0.0f;   // bruto con server + V60 + café
-float dripperEmptyRawGrams  = 0.0f;   // bruto con server + V60 sin el café
-float cupRawGrams           = 0.0f;   // bruto con el vaso dosificador vacío
-float guideBeansG           = 0.0f;   // granos pesados en este café (0 = no se pesaron)
-float guideGroundG          = 0.0f;   // café molido pesado en el V60 (0 = no se pesó)
-float guideDoseG            = 0.0f;   // dosis medida de este café (0 = la de la receta)
-float guideCupG             = 0.0f;   // vaso dosificador (0 = no se pesó)
-float guideEmptyRaw         = 0.0f;   // bruto con la báscula vacía (al salir de Listo): tara del Server
-static float guideEntryTare[16];      // tara de cada paso al entrar (por GuideStep): para volver atrás
-static bool guideStepSaved[16];       // el paso ya se guardó en este café (por GuideStep)
-static bool guideEntryValid[16];      // ... y ya se entró en él (su tara de entrada vale)
-uint8_t guideNotice         = 0;      // aviso en pantalla: 1 = café guardado (no se tara), 2 = falta el objeto,
-                                      // 3 = quita el vaso, 4 = vertido empezado, 5 = café puesto (no hay vuelta atrás)
-unsigned long guideNoticeUntilMs = 0;
-bool guidePendingAdvance    = false;  // se giró: guarda y avanza cuando el peso lleva quieto lo suficiente
-unsigned long guidePendingSinceMs = 0;
-static constexpr uint32_t GUIDE_SAVE_SETTLE_MS = 600;  // tras girar, el peso que llega tarde (dejar el objeto)
-bool guideRevisit           = false;  // se volvió a este paso hacia atrás: si no se toca nada, avanzar conserva
-float guideRevisitRaw       = 0.0f;   // ... el bruto al volver
-bool guideServerNeedsClear  = false;  // al entrar en Server seguía algo en la báscula (el vaso): hay que quitarlo
-static float guideServerLeftover = 0.0f;  // lo que sobraba al entrar (el vaso con los granos)
-static float guideServerMaxRaw   = 0.0f;  // bruto máximo en el paso (para ver cuándo se quitó el vaso)
-// Marcas deshechas al girar atrás en Vertidos o Drawdown: si se vuelve hacia delante en menos de
-// GUIDE_UNDO_KEEP_MS (una muesca atrás sin querer), se recuperan en lugar de marcar de nuevo más tarde
-static constexpr uint32_t GUIDE_UNDO_KEEP_MS = 10000;
-static unsigned long guideUndoMs = 0;
-static uint32_t guideUndoBloomEndMs = 0, guideUndoPourEndMs = 0;
-static float guideUndoBloomWaterG = 0.0f, guideUndoWaterTotalG = 0.0f;
-static uint8_t guideUndoPoursAtBloomEnd = 0;
-unsigned long brewStartMs   = 0;      // inicio del cronómetro (0 = aún no ha caído agua)
-uint32_t bloomEndMs         = 0;      // ms desde el inicio (0 = sin bloom)
-uint32_t pourEndMs          = 0;      // ms desde el inicio en que acabó de verter (0 = aún no)
-float bloomWaterG           = 0.0f;
-float waterTotalG           = 0.0f;
-uint8_t poursAtBloomEnd     = 0;
-float yieldGrams            = 0.0f;
-bool yieldMeasured          = false;
-uint16_t guidePourId        = 0;      // pour-over guardado al pasar a Yield (0 = no se guardó)
-float guidePeakGps          = 0.0f;   // caudal máximo de los vertidos aceptados (sin los toques)
-static float guideCandPeakGps = 0.0f; // ... del candidato en curso
-static unsigned long guideLastStepMs = 0;
-static float guideStableRef = 0.0f;
-static unsigned long guideStableSinceMs = 0;
-static float guideYieldCandidate = 0.0f;
-static unsigned long guideYieldSinceMs = 0;
+// Los nombres de siempre, sobre el estado de la guía del núcleo (guideStep está en firmware.ino)
+core::PourGuideState& guideState = pourGuide.state();
+float& guidePrevTareOffset   = guideState.prevTare;
+float& serverRawGrams        = guideState.serverRaw;
+float& dripperRawGrams       = guideState.dripperRaw;
+float& dripperEmptyRawGrams  = guideState.dripperEmptyRaw;
+float& guideBeansG           = guideState.beansG;
+float& guideGroundG          = guideState.groundG;
+float& guideDoseG            = guideState.doseG;
+float& guideCupG             = guideState.cupG;
+float& guideEmptyRaw         = guideState.emptyRaw;
+uint8_t& guideNotice         = guideState.notice;   // códigos core::GUIDE_NOTICE_*
+bool& guidePendingAdvance    = guideState.pending;
+bool& guideServerNeedsClear  = guideState.serverNeedsClear;
+uint32_t& brewStartMs        = guideState.brewStartMs;
+uint32_t& bloomEndMs         = guideState.bloomEndMs;
+uint32_t& pourEndMs          = guideState.pourEndMs;
+float& bloomWaterG           = guideState.bloomWaterG;
+float& waterTotalG           = guideState.waterTotalG;
+uint8_t& poursAtBloomEnd     = guideState.poursAtBloomEnd;
+float& yieldGrams            = guideState.yieldGrams;
+bool& yieldMeasured          = guideState.yieldMeasured;
+uint16_t& guidePourId        = guideState.pourId;
+float& guidePeakGps          = guideState.peakGps;
 
 static GuideTiming guideTimings[MAX_SAVED_POURS];
+
+// La receta del pour-over, en la guía (antes de cada llamada: se edita en la pantalla inicial)
+static void guideSyncRecipe() {
+  core::PourRecipe r;
+  r.dose        = coffeeDoseGrams;
+  r.ratio       = pourRatio;
+  r.bloomFactor = bloomFactor;
+  pourGuide.setRecipe(r);
+}
 
 // ---------------------------------------------------------------------------
 // Datos derivados (también los usan la pantalla y el LED)
 // ---------------------------------------------------------------------------
 // Dosis de este café: la medida (café molido o, si no, granos) o la de la receta
-float brewDoseGrams()     { return guideDoseG > 0.1f ? guideDoseG : coffeeDoseGrams; }
-float targetWaterGrams()  { return brewDoseGrams() * pourRatio; }
-float bloomTargetGrams()  { return brewDoseGrams() * bloomFactor; }
+float brewDoseGrams()     { guideSyncRecipe(); return pourGuide.doseGrams(); }
+float targetWaterGrams()  { guideSyncRecipe(); return pourGuide.targetWaterGrams(); }
+float bloomTargetGrams()  { guideSyncRecipe(); return pourGuide.bloomTargetGrams(); }
 
 // Menú -> Borrar retención: los pour-overs hasta este id dejan de contar para la media (NVS "ret_from")
 static uint16_t grinderRetFromPourId = 0;
@@ -111,27 +86,16 @@ float beansTargetGrams() {
   return coffeeDoseGrams;
 }
 bool guideBrewStarted()   { return brewStartMs != 0; }
+uint32_t brewElapsedMs()  { return pourGuide.brewElapsedMs(millis()); }
 
-uint32_t brewElapsedMs() {
-  if (brewStartMs == 0) return 0;
-  return timerRunning ? (millis() - timerStartMillis) + timerAccumulatedMs : timerAccumulatedMs;
-}
-
-// Peso bruto quieto desde hace cuánto (ms)
-uint32_t guideStableForMs() {
-  return guideStableSinceMs == 0 ? 0 : static_cast<uint32_t>(millis() - guideStableSinceMs);
-}
+// Peso bruto quieto desde hace cuánto (ms); también lo usa la guía de espresso
+uint32_t guideStableForMs() { return pourGuide.stableForMs(millis()); }
 
 // Agua vertida: la marcada al acabar de verter, o la que hay ahora
-float guideWaterGrams() {
-  if (pourEndMs != 0) return waterTotalG;
-  return currentWeightGrams > 0.0f ? currentWeightGrams : 0.0f;
-}
+float guideWaterGrams() { return pourGuide.waterGrams(); }
 
 // En Yield: ya no está el V60 (el peso cayó claramente por debajo del agua vertida)
-bool guideV60Removed() {
-  return brewStartMs != 0 && waterTotalG > 20.0f && currentWeightGrams < waterTotalG - 20.0f;
-}
+bool guideV60Removed() { return pourGuide.v60Removed(); }
 
 // LED: 0 nada, 1 cerca del agua objetivo (amarillo), 2 objetivo alcanzado (rojo)
 uint8_t guideLedLevel() {
@@ -159,29 +123,8 @@ const char* guideStepName(GuideStep s) {
   return "";
 }
 
-// Número del paso en pantalla (1..10; Listo = 0)
-uint8_t guideStepNumber(GuideStep s) {
-  switch (s) {
-    case GuideStep::Ready:    return 0;
-    case GuideStep::Cup:      return 1;
-    case GuideStep::Beans:    return 2;
-    case GuideStep::Server:   return 3;
-    case GuideStep::Dripper:  return 4;
-    case GuideStep::Ground:   return 5;
-    case GuideStep::Bloom:    return 6;
-    case GuideStep::Brew:     return 7;
-    case GuideStep::Drawdown: return 8;
-    case GuideStep::Yield:    return 9;
-    case GuideStep::Summary:  return 10;
-  }
-  return 0;
-}
-
-// Pasos de pesar: girar guarda el peso; 1 clic tara
-bool guideIsWeighStep(GuideStep s) {
-  return s == GuideStep::Cup || s == GuideStep::Beans || s == GuideStep::Server || s == GuideStep::Dripper ||
-         s == GuideStep::Ground;
-}
+uint8_t guideStepNumber(GuideStep s) { return core::PourGuide::stepNumber(s); }
+bool guideIsWeighStep(GuideStep s) { return core::PourGuide::isWeighStep(s); }
 
 // ---------------------------------------------------------------------------
 // Tiempos de cada pour-over en la NVS (bloom, fin de vertido, toques, server, granos y café molido)
@@ -196,7 +139,10 @@ void clearPourGrinderRetention() {
   p.end();
 }
 
+void guideAttachHost();   // después de la clase del anfitrión
+
 void loadGuideTimings() {
+  guideAttachHost();
   memset(guideTimings, 0, sizeof(guideTimings));
   Preferences p;
   p.begin(NVS_POUR_NAMESPACE, true);
@@ -226,6 +172,7 @@ void loadGuideTimings() {
   if (waterTempC < WATER_TEMP_MIN || waterTempC > WATER_TEMP_MAX) waterTempC = 93;
   if (isnan(pourRatio) || pourRatio < POUR_RATIO_MIN || pourRatio > POUR_RATIO_MAX) pourRatio = 16.0f;
   if (isnan(bloomFactor) || bloomFactor < BLOOM_FACTOR_MIN || bloomFactor > BLOOM_FACTOR_MAX) bloomFactor = 2.0f;
+  guideSyncRecipe();
 }
 
 void savePourRecipeToNVS() {
@@ -273,7 +220,7 @@ static void storeGuideTiming(uint16_t id) {
 }
 
 // ---------------------------------------------------------------------------
-// Tara y cronómetro
+// Tara
 // ---------------------------------------------------------------------------
 // Fija la tara por software sin tocar la Dot (como executeTimemoreTare) y reinicia el motor de caudal
 void setTareOffset(float offset) {
@@ -289,223 +236,92 @@ void setTareOffset(float offset) {
   uiNeedsImmediateRedraw  = true;
 }
 
-static void guideResetBrewMarks() {
-  guideUndoBloomEndMs = 0;
-  guideUndoPourEndMs  = 0;
-  brewStartMs     = 0;
-  bloomEndMs      = 0;
-  pourEndMs       = 0;
-  bloomWaterG     = 0.0f;
-  waterTotalG     = 0.0f;
-  poursAtBloomEnd = 0;
-  yieldGrams      = 0.0f;
-  yieldMeasured   = false;
-  guidePourId     = 0;
-  guidePeakGps    = 0.0f;
-  guideCandPeakGps = 0.0f;
-}
-
-// Bloom armado: el cronómetro espera al primer chorro
-static void guideArmBrew() {
-  timerRunning       = false;
-  timerAccumulatedMs = 0;
-  resetLivePourRecording();
-  pourSegmenter.reset();
-  guideResetBrewMarks();
-}
-
-static void guideStartTimer(unsigned long atMs) {
-  brewStartMs        = atMs;
-  timerStartMillis   = atMs;
-  timerAccumulatedMs = 0;
-  timerRunning       = true;
-  lastLiveSampleMs   = 0;
-  traceEvent(TE_TIMER_START, 0, 0.0f);
-  Serial.printf("[GUIA] Cronometro en marcha (primer chorro, %lu ms antes).\n", (unsigned long)(millis() - atMs));
-}
-
-static void guideCancelBrew() {
-  guideArmBrew();
-  Serial.println("[GUIA] Preparacion cancelada.");
-}
-
-// Para el cronómetro y guarda el pour-over (al pasar a Yield)
-static void guideStopAndSave(unsigned long now) {
-  yieldMeasured     = false;
-  guideYieldSinceMs = 0;
-  if (brewStartMs == 0) { guidePourId = 0; return; }
-  if (timerRunning) {
-    timerAccumulatedMs = now - brewStartMs;
-    timerRunning       = false;
-    traceEvent(TE_TIMER_STOP, 0, timerAccumulatedMs / 100.0f);
+// ---------------------------------------------------------------------------
+// Anfitrión de la guía: lo que la guía del núcleo necesita del OLED
+// ---------------------------------------------------------------------------
+class OledPourHost : public core::PourGuideHost {
+ public:
+  float raw() override { return rawWeightGrams; }
+  float net() override { return currentWeightGrams; }
+  float tareOffset() override { return softwareTareOffset; }
+  void setTare(float offset) override { setTareOffset(offset); }
+  void stepChanged() override { triggerLedFlash(); uiNeedsImmediateRedraw = true; }
+  void changed() override { uiNeedsImmediateRedraw = true; }
+  void flash() override { triggerLedFlash(); }
+  void activity() override { registerUserOrScaleActivity(); }
+  void log(const char* line) override { Serial.println(line); }
+  bool persist() override { return !demoLiveActive; }
+  void timerReset() override {
+    ::timerRunning     = false;
+    timerAccumulatedMs = 0;
   }
-  if (pourEndMs == 0) {
-    pourEndMs   = timerAccumulatedMs;
-    waterTotalG = currentWeightGrams;
+  void resetRecording() override { resetLivePourRecording(); }
+  void timerStartAt(uint32_t startMs) override {
+    timerStartMillis   = startMs;
+    timerAccumulatedMs = 0;
+    ::timerRunning     = true;
+    lastLiveSampleMs   = 0;
   }
-  const uint8_t pours  = pourSegmenter.livePours(currentWeightGrams);
-  const bool bloom     = bloomEndMs > 0 && bloomWaterG >= 1.0f;
-  const uint8_t inBrew = pours > poursAtBloomEnd ? static_cast<uint8_t>(pours - poursAtBloomEnd) : 0;
-  currentPourPulsesCount = bloom ? static_cast<uint8_t>(inBrew + 1) : (pours > 0 ? pours : 1);
-  recordBloomOverride    = bloom ? 1 : 0;
-  peakFlowRateGps        = guidePeakGps;   // sin los picos de los toques de la tetera
-  recordWaterOverride    = waterTotalG;
-  const bool ok          = finalizeAndSaveCurrentPourOver(timerAccumulatedMs);
-  recordBloomOverride    = -1;
-  recordWaterOverride    = -1.0f;
-  pourSavedBannerUntilMs = 0;   // el resumen se ve en su paso, no en un aviso de 2 s
-  guidePourId = ok ? lastSavedPourId : 0;
-  if (ok) storeGuideTiming(guidePourId);
-}
-
-// Dosis medida de este café: ninguna (vuelve la de la receta)
-static void guideClearDose() {
-  guideBeansG         = 0.0f;
-  guideGroundG        = 0.0f;
-  guideDoseG          = 0.0f;
-  guideCupG           = 0.0f;
-  memset(guideStepSaved, 0, sizeof(guideStepSaved));
-  memset(guideEntryValid, 0, sizeof(guideEntryValid));
-}
-
-// Vuelta a Listo: la tara de antes de empezar; el pour-over terminado queda en el historial
-static void guideFinish() {
-  guidePendingAdvance = false;
-  setTareOffset(guidePrevTareOffset);
-  traceStop();
-  timerRunning       = false;
-  timerAccumulatedMs = 0;
-  guideResetBrewMarks();
-  guideClearDose();
-}
-
-// A Listo sin tocar la tara (demostración 'v')
-void guideReset() {
-  guideClearDose();
-  guidePendingAdvance = false;
-  traceStop();
-  timerRunning       = false;
-  timerAccumulatedMs = 0;
-  guideResetBrewMarks();
-  guideStep          = GuideStep::Ready;
-  guideLastStepMs    = 0;
-}
-
-static void guideGoTo(GuideStep s) {
-  guideStep       = s;
-  guideLastStepMs = millis();
-  traceEvent(TE_STEP, static_cast<uint8_t>(s), 0.0f);
-  triggerLedFlash();
-  uiNeedsImmediateRedraw = true;
-  Serial.printf("[GUIA] Paso: %s\n", guideStepName(s));
-}
-
-static void guideShowNotice(uint8_t code) {
-  guideNotice            = code;
-  guideNoticeUntilMs     = millis() + 2500UL;
-  uiNeedsImmediateRedraw = true;
-}
-
-// Entrar en un paso de pesar: hacia delante, tara con lo que hay (el Server, con la báscula vacía de
-// Listo); hacia atrás, la tara que tenía al entrar la primera vez, para volver a pesar lo mismo.
-static void guideEnterWeigh(GuideStep s, bool forward) {
-  const uint8_t k = static_cast<uint8_t>(s);
-  float tare;
-  if (!guideEntryValid[k]) forward = true;   // nunca se entró: se tara como la primera vez
-  guideEntryValid[k] = true;
-  if (!forward)                   tare = guideEntryTare[k];
-  else if (s == GuideStep::Server) tare = guideEmptyRaw;
-  else                            tare = rawWeightGrams;
-  guideEntryTare[k] = tare;
-  setTareOffset(tare);
-  guideRevisit    = !forward;
-  guideRevisitRaw = rawWeightGrams;
-  // Server: si sigue el vaso (o lo que sea) sobre la báscula, primero hay que quitarlo
-  guideServerNeedsClear = forward && s == GuideStep::Server && (rawWeightGrams - guideEmptyRaw) >= 5.0f;
-  guideServerLeftover   = rawWeightGrams - guideEmptyRaw;
-  guideServerMaxRaw     = rawWeightGrams;
-  guideGoTo(s);
-}
-
-// Guarda lo que marca la báscula en el paso actual. false = no se puede avanzar (Server o V60 vacíos).
-static bool guideSaveStep() {
-  guideStepSaved[static_cast<uint8_t>(guideStep)] = true;   // (se desmarca si no se puede avanzar)
-  const float raw = rawWeightGrams;
-  const float net = raw - softwareTareOffset;
-  const bool has  = net >= 1.0f && net <= 2000.0f;
-  const float g   = roundf(net * 10.0f) / 10.0f;
-  switch (guideStep) {
-    case GuideStep::Cup:
-      guideCupG = has ? g : 0.0f;
-      if (has) Serial.printf("[GUIA] Vaso: %.1f g.\n", g);
-      break;
-    case GuideStep::Beans:
-      guideBeansG = (has && g <= 100.0f) ? g : 0.0f;
-      guideDoseG  = guideBeansG;
-      if (guideBeansG > 0.0f) {
-        traceEvent(TE_BEANS, 0, guideBeansG);
-        Serial.printf("[GUIA] Granos: %.1f g.\n", guideBeansG);
-      }
-      break;
-    case GuideStep::Server:
-      if (guideServerNeedsClear) { guideShowNotice(3); guideStepSaved[static_cast<uint8_t>(guideStep)] = false; return false; }
-      if (!has) { guideShowNotice(2); guideStepSaved[static_cast<uint8_t>(guideStep)] = false; return false; }
-      serverRawGrams = raw;
-      Serial.printf("[GUIA] Server: %.1f g (bruto %.1f).\n", g, raw);
-      break;
-    case GuideStep::Dripper:
-      if (!has) { guideShowNotice(2); guideStepSaved[static_cast<uint8_t>(guideStep)] = false; return false; }
-      dripperEmptyRawGrams = raw;
-      dripperRawGrams      = raw;
-      Serial.printf("[GUIA] V60: %.1f g.\n", g);
-      break;
-    case GuideStep::Ground:
-      if (has && g <= 100.0f) {
-        guideGroundG = g;
-        guideDoseG   = g;
-        traceEvent(TE_GROUND, 0, g);
-        if (guideBeansG > 0.0f) Serial.printf("[GUIA] Cafe molido: %.1f g (retencion %+.1f g).\n", g, guideBeansG - g);
-        else                    Serial.printf("[GUIA] Cafe molido: %.1f g.\n", g);
-      } else {
-        guideGroundG = 0.0f;              // el café ya estaba en el V60, o no se pesó
-        guideDoseG   = guideBeansG;
-      }
-      break;
-    default: break;
-  }
-  return true;
-}
-
-// Guarda el paso de pesar y pasa al siguiente
-static bool guideAdvanceFromWeigh() {
-  guidePendingAdvance = false;
-  // Se volvió atrás y no se tocó nada: lo guardado sigue valiendo (un giro de más no borra el café)
-  const bool keep = guideRevisit && guideStepSaved[static_cast<uint8_t>(guideStep)] &&
-                    fabsf(rawWeightGrams - guideRevisitRaw) < 1.0f;
-  if (keep) Serial.printf("[GUIA] %s sin cambios: se conserva.\n", guideStepName(guideStep));
-  else if (!guideSaveStep()) return false;
-  const bool fwd = !keep;
-  switch (guideStep) {
-    case GuideStep::Cup:     guideEnterWeigh(GuideStep::Beans, fwd);   break;
-    case GuideStep::Beans:   guideEnterWeigh(GuideStep::Server, fwd);  break;
-    case GuideStep::Server:  guideEnterWeigh(GuideStep::Dripper, fwd); break;
-    case GuideStep::Dripper: guideEnterWeigh(GuideStep::Ground, fwd);  break;
-    case GuideStep::Ground: {
-      // Bloom: la báscula a 0 con el V60 y el café; los vertidos se miden desde aquí
-      const float r   = rawWeightGrams;
-      dripperRawGrams = r;
-      setTareOffset(r);
-      guideArmBrew();
-      guideGoTo(GuideStep::Bloom);
-      break;
+  uint32_t timerStopAt(uint32_t nowMs, uint32_t startMs) override {
+    if (::timerRunning) {
+      timerAccumulatedMs = nowMs - startMs;
+      ::timerRunning     = false;
     }
-    default: break;
+    return timerAccumulatedMs;
   }
-  return true;
+  uint32_t timerElapsed(uint32_t nowMs) override {
+    return ::timerRunning ? (nowMs - timerStartMillis) + timerAccumulatedMs : timerAccumulatedMs;
+  }
+  bool timerRunning() override { return ::timerRunning; }
+  void traceBegin() override { ::traceBegin(); }
+  void traceStop() override { ::traceStop(); }
+  void traceSave(uint16_t pourId) override { ::traceSave(pourId); }
+  void traceEvent(core::PourTrace e, uint8_t arg, float val) override {
+    uint8_t te = 0;
+    switch (e) {
+      case core::PourTrace::Step:        te = TE_STEP;        break;
+      case core::PourTrace::Beans:       te = TE_BEANS;       break;
+      case core::PourTrace::Ground:      te = TE_GROUND;      break;
+      case core::PourTrace::TimerStart:  te = TE_TIMER_START; break;
+      case core::PourTrace::TimerResume: te = TE_TIMER_START; break;   // arg = 1
+      case core::PourTrace::TimerStop:   te = TE_TIMER_STOP;  break;
+      case core::PourTrace::PourStart:   te = TE_POUR_START;  break;
+      case core::PourTrace::PourOk:      te = TE_POUR_OK;     break;
+      case core::PourTrace::PourMerged:  te = TE_POUR_MERGED; break;
+      case core::PourTrace::Tap:         te = TE_TAP;         break;
+      case core::PourTrace::Yield:       te = TE_YIELD;       break;
+    }
+    ::traceEvent(te, arg, val);
+  }
+  uint16_t savePour(const core::PourSave& s) override {
+    currentPourPulsesCount = s.pulses;
+    recordBloomOverride    = s.bloom ? 1 : 0;
+    peakFlowRateGps        = s.peakGps;   // sin los picos de los toques de la tetera
+    recordWaterOverride    = s.water;
+    const bool ok          = finalizeAndSaveCurrentPourOver(s.totalMs);
+    recordBloomOverride    = -1;
+    recordWaterOverride    = -1.0f;
+    pourSavedBannerUntilMs = 0;   // el resumen se ve en su paso, no en un aviso de 2 s
+    const uint16_t id      = ok ? lastSavedPourId : 0;
+    if (ok) storeGuideTiming(id);
+    return id;
+  }
+  void pourBeverage(uint16_t id, float bev, float water, float dose) override {
+    storeMeasuredBeverage(id, bev, water, dose);
+  }
+  bool r2Paired() override { return ::r2Paired(); }
+};
+static OledPourHost oledPourHost;
+void guideAttachHost() { pourGuide.setHost(&oledPourHost); }
+
+// A la receta sin tocar la tara (demostración 'v')
+void guideReset() {
+  guideSyncRecipe();
+  pourGuide.reset();
 }
 
 // ---------------------------------------------------------------------------
-// Receta en la pantalla Listo: 1 clic edita la dosis, clic -> ratio, clic -> bloom, clic -> molienda,
+// Receta en la pantalla inicial: 1 clic edita la dosis, clic -> ratio, clic -> bloom, clic -> molienda,
 // clic -> temperatura del agua, clic -> guarda. La molienda es la del molino para filtrado (46_extraccion).
 // Girar ajusta el valor resaltado. 2 o 3 clics guardan y salen. Se guarda en la NVS al salir.
 // ---------------------------------------------------------------------------
@@ -549,196 +365,21 @@ void guideRecipeAdjust(int32_t delta) {
 }
 
 // ---------------------------------------------------------------------------
-// Encoder y clics
+// Encoder y clics: a la guía del núcleo (la receta, aquí)
 // ---------------------------------------------------------------------------
 // Giro en pour-over: siguiente / anterior paso. Devuelve true si hay que abrir la medida de TDS
 // (al salir del resumen con un R2 vinculado).
 bool guideRotate(int dir) {
-  const unsigned long now = millis();
-  if ((uint32_t)(now - guideLastStepMs) < GUIDE_STEP_LOCK_MS) return false;
-  registerUserOrScaleActivity();
-
-  if (dir > 0) {
-    switch (guideStep) {
-      case GuideStep::Ready:
-        guideRecipeDone();
-        guidePrevTareOffset = softwareTareOffset;
-        guideClearDose();
-        traceBegin();
-        guideEmptyRaw = rawWeightGrams;     // la báscula vacía: base del Server
-        guideEnterWeigh(GuideStep::Cup, true);
-        break;
-      case GuideStep::Cup:
-      case GuideStep::Beans:
-      case GuideStep::Server:
-      case GuideStep::Dripper:
-      case GuideStep::Ground:
-        // Girar guarda lo que marca la báscula, pero no al instante: el peso del objeto que se acaba de
-        // dejar llega un poco después. Se guarda cuando han pasado GUIDE_SAVE_SETTLE_MS y el peso lleva
-        // GUIDE_STABLE_MS quieto (sin límite: mientras se mueva, espera; girar atrás lo cancela).
-        if (guidePendingAdvance) return false;
-        guidePendingAdvance    = true;
-        guidePendingSinceMs    = now;
-        uiNeedsImmediateRedraw = true;
-        return false;
-      case GuideStep::Bloom:
-        if (guideUndoBloomEndMs != 0 && (uint32_t)(now - guideUndoMs) < GUIDE_UNDO_KEEP_MS) {
-          bloomEndMs      = guideUndoBloomEndMs;      // fue una muesca atrás sin querer
-          bloomWaterG     = guideUndoBloomWaterG;
-          poursAtBloomEnd = guideUndoPoursAtBloomEnd;
-          Serial.println("[GUIA] Fin del bloom recuperado.");
-        } else if (brewStartMs != 0) {
-          bloomEndMs      = brewElapsedMs();
-          bloomWaterG     = currentWeightGrams;
-          poursAtBloomEnd = pourSegmenter.livePours(currentWeightGrams);
-        }
-        guideUndoBloomEndMs = 0;
-        guideGoTo(GuideStep::Brew);
-        break;
-      case GuideStep::Brew:
-        if (guideUndoPourEndMs != 0 && (uint32_t)(now - guideUndoMs) < GUIDE_UNDO_KEEP_MS) {
-          pourEndMs   = guideUndoPourEndMs;           // fue una muesca atrás sin querer
-          waterTotalG = guideUndoWaterTotalG;
-          Serial.println("[GUIA] Fin de los vertidos recuperado.");
-        } else if (brewStartMs != 0) {
-          pourEndMs   = brewElapsedMs();
-          waterTotalG = currentWeightGrams;
-        }
-        guideUndoPourEndMs = 0;
-        guideGoTo(GuideStep::Drawdown);
-        break;
-      case GuideStep::Drawdown:
-        guideStopAndSave(now);
-        guideGoTo(GuideStep::Yield);
-        break;
-      case GuideStep::Yield:
-        traceSave(guidePourId);
-        guideGoTo(GuideStep::Summary);
-        break;
-      case GuideStep::Summary: {
-        const bool tds = (guidePourId != 0 && r2Paired());
-        guideFinish();
-        guideGoTo(GuideStep::Ready);
-        return tds;
-      }
-    }
-    return false;
-  }
-
-  guidePendingAdvance = false;
-  switch (guideStep) {
-    case GuideStep::Ready:
-      break;
-    case GuideStep::Cup:
-      setTareOffset(guidePrevTareOffset);
-      traceStop();
-      guideClearDose();
-      guideGoTo(GuideStep::Ready);
-      break;
-    case GuideStep::Beans:   guideEnterWeigh(GuideStep::Cup, false);     break;
-    case GuideStep::Server:  guideEnterWeigh(GuideStep::Beans, false);   break;
-    case GuideStep::Dripper: guideEnterWeigh(GuideStep::Server, false);  break;
-    case GuideStep::Ground: {
-      // Café en el filtro mojado: punto de no retorno. Sacarlo no devuelve la dosis (queda pegado al
-      // papel), así que no se vuelve al V60; sin café aún, sí (p. ej. para volver a mojar el filtro)
-      const float coffee = rawWeightGrams - guideEntryTare[static_cast<uint8_t>(GuideStep::Ground)];
-      if (coffee >= 1.0f) {
-        guideShowNotice(5);
-        Serial.printf("[GUIA] Giro atras ignorado: hay %.1f g de cafe en el filtro.\n", coffee);
-        return false;
-      }
-      guideEnterWeigh(GuideStep::Dripper, false);
-      break;
-    }
-    case GuideStep::Bloom:
-      // Con el agua ya cayendo, una muesca atrás sin querer no puede tirar el café: se ignora (para
-      // empezar de nuevo están los 2 clics)
-      if (brewStartMs != 0) {
-        guideShowNotice(4);
-        Serial.println("[GUIA] Giro atras ignorado: la preparacion ya empezo (2 clics la reinician).");
-        return false;
-      }
-      guideCancelBrew();
-      guideEnterWeigh(GuideStep::Ground, false);   // el café vuelve a verse y se puede volver a pesar
-      break;
-    case GuideStep::Brew:
-      guideUndoMs              = now;
-      guideUndoBloomEndMs      = bloomEndMs;
-      guideUndoBloomWaterG     = bloomWaterG;
-      guideUndoPoursAtBloomEnd = poursAtBloomEnd;
-      bloomEndMs = 0;
-      bloomWaterG = 0.0f;
-      guideGoTo(GuideStep::Bloom);
-      break;
-    case GuideStep::Drawdown:
-      guideUndoMs          = now;
-      guideUndoPourEndMs   = pourEndMs;
-      guideUndoWaterTotalG = waterTotalG;
-      pourEndMs = 0;
-      guideGoTo(GuideStep::Brew);
-      break;
-    case GuideStep::Yield:
-      if (brewStartMs != 0) {             // sigue contando desde el mismo inicio
-        timerStartMillis   = brewStartMs;
-        timerAccumulatedMs = 0;
-        timerRunning       = true;
-        traceEvent(TE_TIMER_START, 1, 0.0f);
-      }
-      yieldMeasured = false;
-      guideGoTo(GuideStep::Drawdown);
-      break;
-    case GuideStep::Summary:
-      guideGoTo(GuideStep::Yield);
-      break;
-  }
-  return false;
+  if (dir > 0 && guideStep == GuideStep::Ready) guideRecipeDone();   // girar en la receta la guarda
+  guideSyncRecipe();
+  return pourGuide.rotate(dir, millis());
 }
 
-// Tara en pour-over. En los pasos de pesar es 1 clic (y también 2); en Listo, 2 clics. En Bloom, Vertidos o
-// Drawdown (solo 2 clics) vuelve a empezar los vertidos; en Yield o Resumen termina.
+// Tara en pour-over. En los pasos de pesar es 1 clic (y también 2); en la receta, 2 clics. En Bloom,
+// Vertidos o Drawdown (solo 2 clics) vuelve a empezar los vertidos; en Yield o Resumen termina.
 void guideTare() {
-  const float raw = rawWeightGrams;
-  guidePendingAdvance = false;
-  switch (guideStep) {
-    case GuideStep::Ready:
-      setTareOffset(raw);
-      break;
-    case GuideStep::Ground:
-      // Con el café ya en el V60, tarar lo borraría (y el filtro mojado no deja repetir la medida)
-      if (raw - guideEntryTare[static_cast<uint8_t>(GuideStep::Ground)] >= 1.0f) {
-        guideShowNotice(1);
-        Serial.printf("[GUIA] Tara ignorada: hay %.1f g de cafe en el V60.\n",
-                      raw - guideEntryTare[static_cast<uint8_t>(GuideStep::Ground)]);
-        return;
-      }
-      [[fallthrough]];
-    case GuideStep::Cup:
-    case GuideStep::Beans:
-    case GuideStep::Server:
-    case GuideStep::Dripper:
-      guideEntryTare[static_cast<uint8_t>(guideStep)] = raw;
-      setTareOffset(raw);
-      guideRevisit          = false;
-      guideServerNeedsClear = false;
-      break;
-    case GuideStep::Bloom:
-    case GuideStep::Brew:
-    case GuideStep::Drawdown:
-      // Volver a empezar los vertidos (con el V60 tal como está)
-      guideCancelBrew();
-      dripperRawGrams = raw;
-      setTareOffset(raw);
-      if (guideStep != GuideStep::Bloom) guideGoTo(GuideStep::Bloom);
-      break;
-    case GuideStep::Yield:
-    case GuideStep::Summary:
-      if (guideStep == GuideStep::Yield) traceSave(guidePourId);
-      guideFinish();
-      guideGoTo(GuideStep::Ready);
-      break;
-  }
-  triggerLedFlash();
-  Serial.printf("[GUIA] Tara en %s.\n", guideStepName(guideStep));
+  guideSyncRecipe();
+  pourGuide.tare(millis());
 }
 
 // Pulsación larga: siguiente vista (guiada, báscula, perfil y, con la cafetera, la del puente)
@@ -752,89 +393,16 @@ void guideNextView() {
   traceEvent(TE_CLICK, v, 0.0f);
 }
 
-// ---------------------------------------------------------------------------
-// Cada lectura de la Dot (desde processWeightSample, ~10 Hz)
-// ---------------------------------------------------------------------------
+// Cada lectura de la báscula (desde processWeightSample, ~10 Hz)
 void guideOnWeightSample(unsigned long ms, float raw, float net) {
   traceSample(ms, raw, net, currentFlowRateGps);
-
-  if (fabsf(raw - guideStableRef) > GUIDE_STABLE_BAND_G || guideStableSinceMs == 0) {
-    guideStableRef     = raw;
-    guideStableSinceMs = ms;
-  }
-
-  if (brewMode != BrewMode::PourOver || shotPhase != ShotPhase::Idle) return;
-  if (guideStep != GuideStep::Bloom && guideStep != GuideStep::Brew && guideStep != GuideStep::Drawdown) return;
-
-  const pourseg::Event ev = pourSegmenter.add(static_cast<uint32_t>(ms), net, currentFlowRateGps);
-  if (pourSegmenter.active() && currentFlowRateGps > guideCandPeakGps) guideCandPeakGps = currentFlowRateGps;
-  switch (ev) {
-    case pourseg::Event::PourStart:
-      guideCandPeakGps = currentFlowRateGps;
-      traceEvent(TE_POUR_START, 0, net);
-      break;
-    case pourseg::Event::PourAccepted:
-    case pourseg::Event::PourMerged:
-      if (guideCandPeakGps > guidePeakGps) guidePeakGps = guideCandPeakGps;
-      traceEvent(ev == pourseg::Event::PourAccepted ? TE_POUR_OK : TE_POUR_MERGED, pourSegmenter.pours(), net);
-      break;
-    case pourseg::Event::TapRejected:
-      traceEvent(TE_TAP, pourSegmenter.taps(), net);
-      break;
-    default: break;
-  }
-
-  // Arranque del cronómetro: el chorro ya deja agua de verdad (un toque de la tetera no)
-  if (brewStartMs == 0 && guideStep != GuideStep::Drawdown) {
-    if (pourSegmenter.active() && pourSegmenter.candidateGain(net) >= GUIDE_START_GAIN_G) {
-      guideStartTimer(pourSegmenter.candidateStartMs());
-    } else if (net >= 5.0f && currentFlowRateGps >= 0.3f) {
-      guideStartTimer(ms);   // vertido muy lento que no llega al umbral del segmentador
-    }
-  }
+  guideSyncRecipe();
+  pourGuide.onWeightSample(static_cast<uint32_t>(ms), raw, net, currentFlowRateGps,
+                           brewMode == BrewMode::PourOver && shotPhase == ShotPhase::Idle);
 }
 
-// ---------------------------------------------------------------------------
 // Servicio periódico (desde updateFlowAndAutoTimer)
-// ---------------------------------------------------------------------------
 void serviceGuide(unsigned long now) {
-  // Giro con el peso moviéndose: guarda y avanza en cuanto se queda quieto (o pasado el máximo)
-  if (guidePendingAdvance) {
-    const bool settled = (uint32_t)(now - guidePendingSinceMs) >= GUIDE_SAVE_SETTLE_MS;
-    const bool still   = guideStableForMs() >= GUIDE_STABLE_MS;
-    if (!guideIsWeighStep(guideStep)) guidePendingAdvance = false;
-    else if (settled && still)        guideAdvanceFromWeigh();
-  }
-  // Server: el vaso ya se quitó (la báscula vuelve a estar casi vacía)
-  if (guideServerNeedsClear && guideStep == GuideStep::Server && rawWeightGrams > guideServerMaxRaw)
-    guideServerMaxRaw = rawWeightGrams;
-  if (guideServerNeedsClear && guideStep == GuideStep::Server &&
-      ((rawWeightGrams - guideEmptyRaw) < 3.0f || (guideServerMaxRaw - rawWeightGrams) >= guideServerLeftover - 3.0f)) {
-    guideServerNeedsClear  = false;
-    uiNeedsImmediateRedraw = true;
-  }
-  if (guideNotice && (int32_t)(now - guideNoticeUntilMs) >= 0) {
-    guideNotice = 0;
-    uiNeedsImmediateRedraw = true;
-  }
-
-  // Yield: al quitar el V60 queda el server con la bebida. Bebida = bruto - server.
-  if (guideStep == GuideStep::Yield && !yieldMeasured && brewStartMs != 0) {
-    const float water   = waterTotalG;
-    const float bev     = rawWeightGrams - serverRawGrams;
-    const bool sane     = water > 20.0f && bev > 0.4f * water && bev <= water + 2.0f;
-    if (!guideV60Removed() || !sane || fabsf(bev - guideYieldCandidate) > GUIDE_STABLE_BAND_G) {
-      guideYieldCandidate = bev;
-      guideYieldSinceMs   = 0;
-    } else if (guideYieldSinceMs == 0) {
-      guideYieldSinceMs = now;
-    } else if ((uint32_t)(now - guideYieldSinceMs) >= 1500UL) {
-      yieldGrams    = bev;
-      yieldMeasured = true;
-      traceEvent(TE_YIELD, 0, bev);
-      if (guidePourId != 0 && !demoLiveActive) storeMeasuredBeverage(guidePourId, bev, water, brewDoseGrams());
-      Serial.printf("[GUIA] Yield: %.1f g (agua %.1f g).\n", bev, water);
-      uiNeedsImmediateRedraw = true;
-    }
-  }
+  guideSyncRecipe();
+  pourGuide.service(static_cast<uint32_t>(now));
 }

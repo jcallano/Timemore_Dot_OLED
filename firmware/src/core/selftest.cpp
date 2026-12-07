@@ -12,6 +12,8 @@
 #include "flow_engine.h"
 #include "timemore_protocol.h"
 #include "pour_segmenter.h"
+#include "esp_guide.h"
+#include "pour_guide.h"
 
 namespace {
 
@@ -489,6 +491,330 @@ void testTasteModel() {
   check(ab < -0.3f, "Red: ahora EY 20 le sabe agrio", "agrio/amargo %.2f", ab);
 }
 
+// ---------------------------------------------------------------------------
+// Guía de espresso y AeroPress con un anfitrión simulado (báscula, tara, shot y cronómetro de mentira)
+// ---------------------------------------------------------------------------
+class FakeEspHost : public core::EspGuideHost {
+ public:
+  float rawG = 0.0f, tare = 0.0f;
+  bool armed = false, timerOn = false;
+  uint32_t timerStart = 0, timerAcc = 0;
+  float aeroWater = 0.0f, bevStored = -1.0f;
+  uint8_t retSaved = 0;
+  float raw() override { return rawG; }
+  float net() override { return rawG - tare; }
+  float tareOffset() override { return tare; }
+  void setTare(float o) override { tare = o; }
+  uint32_t stableForMs() override { return 2000; }
+  uint32_t msSinceTare() override { return 1000; }
+  void stepChanged() override {}
+  void changed() override {}
+  void flash() override {}
+  void activity() override {}
+  void log(const char*) override {}
+  bool persist() override { return true; }
+  void saveVessel(core::Vessel, float) override {}
+  void saveRetention(const int16_t*, uint8_t n) override { retSaved = n; }
+  void armShot() override { armed = true; }
+  void disarmShot() override { armed = false; }
+  void shotClick() override {}
+  bool shotIdle() override { return true; }
+  void timerReset() override { timerOn = false; timerAcc = 0; }
+  void resetRecording() override {}
+  void timerStartAt(uint32_t s) override { timerStart = s; timerAcc = 0; timerOn = true; }
+  uint32_t timerStopAt(uint32_t now, uint32_t s) override {
+    if (timerOn) { timerAcc = now - s; timerOn = false; }
+    return timerAcc;
+  }
+  uint32_t timerElapsed(uint32_t now) override { return timerOn ? now - timerStart + timerAcc : timerAcc; }
+  bool timerRunning() override { return timerOn; }
+  uint16_t aeroSave(uint32_t, uint32_t, float water, float) override { aeroWater = water; return 7; }
+  void aeroBeverage(uint16_t, float bev, float, float) override { bevStored = bev; }
+  bool r2Paired() override { return false; }
+};
+
+// Poner un peso y girar: guarda cuando el peso lleva quieto lo suficiente
+void espWeigh(core::EspGuide& g, FakeEspHost& h, uint32_t& t, float raw) {
+  h.rawG = raw;
+  t += 1000;
+  g.rotate(1, t);
+  t += 700;
+  g.service(t);
+}
+
+void testEspGuide() {
+  g_print("[TEST] Guia de espresso y AeroPress (core/esp_guide)");
+  using core::EspStep;
+  FakeEspHost h;
+  core::EspGuide g;
+  g.setHost(&h);
+  core::EspRecipe r;
+  r.dose = 18.0f;
+  g.setRecipe(r);
+  g.setKnownVessels(38.0f, 53.9f, 0.0f, 0.0f);
+  const core::EspGuideState& s = g.state();
+  uint32_t t = 10000;
+
+  t += 1000;
+  g.rotate(1, t);
+  check(s.step == EspStep::DoserCup && h.tare == 0.0f, "Guia: de la receta al dosificador, tara a 0");
+  espWeigh(g, h, t, 38.0f);
+  check(s.step == EspStep::Beans && near(s.doserG, 38.0f, 0.01f), "Guia: dosificador guardado (38 g)");
+  espWeigh(g, h, t, 56.0f);
+  check(s.step == EspStep::GrinderCup && near(s.beansG, 18.0f, 0.01f) && s.needsClear,
+        "Guia: granos 18 g; el dosificador sigue encima");
+  espWeigh(g, h, t, 56.0f);
+  check(s.step == EspStep::GrinderCup && s.notice == core::ESPG_NOTICE_REMOVE_DOSER,
+        "Despiste: girar con el dosificador encima -> QUITA EL DOSIFICADOR");
+  h.rawG = 0.0f;
+  t += 100;
+  g.service(t);
+  check(!s.needsClear, "Guia: dosificador quitado");
+  espWeigh(g, h, t, 53.9f);
+  check(s.step == EspStep::Ground && near(s.grinderG, 53.9f, 0.01f), "Guia: vaso del molino guardado");
+  h.rawG = 71.7f;
+  t += 1000;
+  g.rotate(-1, t);
+  check(s.step == EspStep::Ground && s.notice == core::ESPG_NOTICE_GROUND_IN,
+        "Despiste: girar atras con el cafe molido -> no hay vuelta atras");
+  espWeigh(g, h, t, 71.7f);
+  check(s.step == EspStep::Puck && near(s.groundG, 17.8f, 0.01f) && s.retN == 1 && h.retSaved == 1,
+        "Guia: cafe molido 17,8 g y retencion recordada");
+  t += 1000;
+  g.rotate(1, t);
+  check(s.step == EspStep::Cup && h.tare == 0.0f, "Guia: del puck a la taza, tara contra la bascula vacia");
+  espWeigh(g, h, t, 71.7f);
+  check(s.step == EspStep::Cup && s.notice == core::ESPG_NOTICE_REMOVE_GRINDER,
+        "Despiste: el vaso del molino como taza -> QUITA EL VASO MOLINO");
+  espWeigh(g, h, t, 150.0f);
+  check(s.step == EspStep::Shot && h.armed && near(h.tare, 150.0f, 0.01f), "Guia: taza puesta, shot armado");
+  g.onShotStored(true, 5, t);
+  check(s.step == EspStep::Summary && s.shotId == 5, "Guia: shot guardado -> resumen");
+  t += 1000;
+  const bool tds = g.rotate(1, t);
+  check(!tds && s.step == EspStep::Recipe && h.tare == 0.0f, "Guia: del resumen a la receta (sin R2: sin TDS)");
+
+  // Otro dosificador: avisa una vez y girar otra vez lo confirma
+  core::EspGuide g2;
+  g2.setHost(&h);
+  g2.setRecipe(r);
+  g2.setKnownVessels(38.0f, 0.0f, 0.0f, 0.0f);
+  h.rawG = 0.0f;
+  t += 1000;
+  g2.rotate(1, t);
+  espWeigh(g2, h, t, 45.0f);
+  check(g2.state().step == EspStep::DoserCup && g2.state().warn == core::ESPG_WARN_OTHER_VESSEL,
+        "Despiste: otro dosificador -> OTRO VASO? GIRA = SI");
+  espWeigh(g2, h, t, 45.0f);
+  check(g2.state().step == EspStep::Beans && near(g2.state().knownDoser, 45.0f, 0.01f),
+        "Guia: girar otra vez confirma el vaso nuevo");
+
+  // AeroPress invertida: agua, infusión, prensado y bebida
+  core::EspGuide a;
+  a.setHost(&h);
+  core::EspRecipe ra;
+  ra.aero = true;
+  ra.dose = 14.0f;
+  ra.aeroRatio = 15.0f;
+  ra.aeroInverted = true;
+  a.setRecipe(ra);
+  a.setKnownVessels(38.0f, 53.9f, 0.0f, 212.7f);
+  const core::EspGuideState& sa = a.state();
+  h.rawG = 0.0f;
+  h.tare = 0.0f;
+  t += 1000;
+  a.rotate(1, t);
+  espWeigh(a, h, t, 38.0f);
+  espWeigh(a, h, t, 52.0f);
+  h.rawG = 0.0f;
+  t += 100;
+  a.service(t);
+  espWeigh(a, h, t, 53.9f);
+  espWeigh(a, h, t, 67.7f);
+  check(sa.step == EspStep::AeroCup && near(sa.groundG, 13.8f, 0.01f), "AeroPress: dosis 13,8 g, a la taza");
+  h.rawG = 0.0f;
+  t += 100;
+  a.service(t);
+  espWeigh(a, h, t, 212.7f);
+  check(sa.step == EspStep::AeroBrewer && sa.needsClear, "AeroPress invertida: hay que quitar la taza");
+  h.rawG = 0.0f;
+  t += 100;
+  a.service(t);
+  espWeigh(a, h, t, 243.8f);
+  check(sa.step == EspStep::AeroWater && near(h.tare, 243.8f, 0.01f), "AeroPress: tara con la AeroPress y el cafe");
+  h.rawG = 245.8f;
+  t += 100;
+  a.service(t);
+  h.rawG = 253.8f;
+  t += 1100;
+  a.service(t);
+  t += 100;
+  a.service(t);
+  check(sa.aeroStartMs != 0 && h.timerOn, "AeroPress: el cronometro arranca con el primer agua");
+  h.rawG = 243.8f + 210.0f;
+  t += 1000;
+  a.rotate(1, t);
+  check(sa.step == EspStep::AeroSteep && near(sa.aeroWaterG, 210.0f, 0.01f), "AeroPress: 210 g de agua");
+  t += 30000;
+  a.rotate(1, t);
+  t += 15000;
+  a.rotate(1, t);
+  check(sa.step == EspStep::AeroYield && sa.aeroPourId == 7 && !h.timerOn && near(h.aeroWater, 210.0f, 0.01f),
+        "AeroPress: prensada, guardada y cronometro parado");
+  h.rawG = 212.7f + 185.0f;   // la taza sola con la bebida
+  t += 100;
+  a.service(t);
+  t += 100;
+  a.service(t);
+  t += 1600;
+  a.service(t);
+  check(sa.aeroYieldMeasured && near(h.bevStored, 185.0f, 0.05f), "AeroPress: bebida medida 185 g", "bebida %.1f", h.bevStored);
+}
+
+// ---------------------------------------------------------------------------
+// Pour-over guiado con un anfitrión simulado
+// ---------------------------------------------------------------------------
+class FakePourHost : public core::PourGuideHost {
+ public:
+  float rawG = 0.0f, tare = 0.0f;
+  bool timerOn = false;
+  uint32_t timerStart = 0, timerAcc = 0;
+  bool saved = false;
+  core::PourSave last = {0, 0.0f, false, 0, 0.0f};
+  float bevStored = -1.0f;
+  int traceSaves = 0;
+  float raw() override { return rawG; }
+  float net() override { return rawG - tare; }
+  float tareOffset() override { return tare; }
+  void setTare(float o) override { tare = o; }
+  void stepChanged() override {}
+  void changed() override {}
+  void flash() override {}
+  void activity() override {}
+  void log(const char*) override {}
+  bool persist() override { return true; }
+  void timerReset() override { timerOn = false; timerAcc = 0; }
+  void resetRecording() override {}
+  void timerStartAt(uint32_t s) override { timerStart = s; timerAcc = 0; timerOn = true; }
+  uint32_t timerStopAt(uint32_t now, uint32_t s) override {
+    if (timerOn) { timerAcc = now - s; timerOn = false; }
+    return timerAcc;
+  }
+  uint32_t timerElapsed(uint32_t now) override { return timerOn ? now - timerStart + timerAcc : timerAcc; }
+  bool timerRunning() override { return timerOn; }
+  void traceBegin() override {}
+  void traceStop() override {}
+  void traceSave(uint16_t) override { traceSaves++; }
+  void traceEvent(core::PourTrace, uint8_t, float) override {}
+  uint16_t savePour(const core::PourSave& s) override { saved = true; last = s; return 9; }
+  void pourBeverage(uint16_t, float bev, float, float) override { bevStored = bev; }
+  bool r2Paired() override { return false; }
+};
+
+// Lecturas de la báscula cada 100 ms (el peso quieto, para que cuente como estable)
+void pourIdle(core::PourGuide& g, FakePourHost& h, uint32_t& t, uint32_t ms) {
+  for (uint32_t k = 0; k < ms; k += 100) {
+    t += 100;
+    g.onWeightSample(t, h.rawG, h.net(), 0.0f, true);
+  }
+}
+
+void pourWeigh(core::PourGuide& g, FakePourHost& h, uint32_t& t, float raw) {
+  h.rawG = raw;
+  pourIdle(g, h, t, 500);
+  g.rotate(1, t);
+  pourIdle(g, h, t, 800);
+  g.service(t);
+}
+
+// Un vertido a gps g/s hasta añadir grams, y luego reposo
+void pourWater(core::PourGuide& g, FakePourHost& h, uint32_t& t, float grams, float gps) {
+  float left = grams;
+  while (left > 0.0f) {
+    const float d = (gps * 0.1f < left) ? gps * 0.1f : left;
+    h.rawG += d;
+    left -= d;
+    t += 100;
+    g.onWeightSample(t, h.rawG, h.net(), gps, true);
+  }
+  pourIdle(g, h, t, 2000);
+}
+
+void testPourGuide() {
+  g_print("[TEST] Pour-over guiado (core/pour_guide)");
+  using core::GuideStep;
+  FakePourHost h;
+  core::PourGuide g;
+  g.setHost(&h);
+  core::PourRecipe r;
+  r.dose = 15.0f;
+  r.ratio = 16.7f;
+  r.bloomFactor = 3.0f;
+  g.setRecipe(r);
+  const core::PourGuideState& s = g.state();
+  uint32_t t = 10000;
+
+  pourIdle(g, h, t, 500);
+  g.rotate(1, t);
+  check(s.step == GuideStep::Cup, "Pour-over: de la receta al vaso");
+  pourWeigh(g, h, t, 50.0f);
+  check(s.step == GuideStep::Beans && near(s.cupG, 50.0f, 0.01f), "Pour-over: vaso 50 g");
+  pourWeigh(g, h, t, 65.3f);
+  check(s.step == GuideStep::Server && near(s.beansG, 15.3f, 0.01f) && s.serverNeedsClear,
+        "Pour-over: granos 15,3 g; el vaso sigue encima");
+  pourWeigh(g, h, t, 65.3f);
+  check(s.step == GuideStep::Server && s.notice == core::GUIDE_NOTICE_REMOVE_CUP,
+        "Despiste: girar con el vaso encima -> QUITA EL VASO");
+  h.rawG = 0.0f;
+  pourIdle(g, h, t, 200);
+  g.service(t);
+  pourWeigh(g, h, t, 300.0f);
+  check(s.step == GuideStep::Dripper && near(s.serverRaw, 300.0f, 0.01f), "Pour-over: server 300 g");
+  pourWeigh(g, h, t, 425.0f);
+  check(s.step == GuideStep::Ground, "Pour-over: V60 125 g");
+  pourWeigh(g, h, t, 440.1f);
+  check(s.step == GuideStep::Bloom && near(s.groundG, 15.1f, 0.01f) && near(g.targetWaterGrams(), 15.1f * 16.7f, 0.05f),
+        "Pour-over: cafe molido 15,1 g; el agua objetivo sale de la dosis pesada");
+  check(near(h.tare, 440.1f, 0.01f) && !h.timerOn, "Pour-over: bloom armado, cronometro esperando");
+
+  pourWater(g, h, t, 45.0f, 4.0f);
+  check(h.timerOn && s.brewStartMs != 0, "Pour-over: el cronometro arranca con el primer chorro");
+  t += 1000;
+  g.rotate(-1, t);
+  check(s.step == GuideStep::Bloom && s.notice == core::GUIDE_NOTICE_BREW_STARTED,
+        "Despiste: girar atras con el agua cayendo -> no se tira el bloom");
+  t += 1000;
+  g.rotate(1, t);
+  check(s.step == GuideStep::Brew && near(s.bloomWaterG, 45.0f, 0.2f), "Pour-over: fin del bloom con 45 g");
+  t += 1000;
+  g.rotate(-1, t);
+  t += 1000;
+  g.rotate(1, t);
+  check(s.step == GuideStep::Brew && near(s.bloomWaterG, 45.0f, 0.2f), "Despiste: una muesca atras y adelante recupera el bloom");
+  pourWater(g, h, t, 105.0f, 4.0f);
+  pourIdle(g, h, t, 3000);   // otra tanda: más de 3 s después
+  pourWater(g, h, t, 100.0f, 4.0f);
+  t += 1000;
+  g.rotate(1, t);
+  check(s.step == GuideStep::Drawdown && near(s.waterTotalG, 250.0f, 0.2f), "Pour-over: 250 g de agua");
+  t += 30000;
+  g.rotate(1, t);
+  check(s.step == GuideStep::Yield && h.saved && h.last.bloom && h.last.pulses == 3 && !h.timerOn && s.pourId == 9,
+        "Pour-over: guardado con bloom y 2 vertidos, cronometro parado");
+  h.rawG = 300.0f + 215.0f;   // el server con la bebida, sin el V60
+  for (int k = 0; k < 5; k++) {
+    t += 500;
+    g.service(t);
+  }
+  check(s.yieldMeasured && near(h.bevStored, 215.0f, 0.05f), "Pour-over: yield medido 215 g", "bebida %.1f", h.bevStored);
+  t += 1000;
+  g.rotate(1, t);
+  check(s.step == GuideStep::Summary && h.traceSaves == 1, "Pour-over: resumen y traza guardada");
+  t += 1000;
+  g.rotate(1, t);
+  check(s.step == GuideStep::Ready && h.tare == 0.0f && s.beansG == 0.0f, "Pour-over: vuelta a la receta, tara de antes");
+}
+
 }  // namespace
 
 int runSelfTests(void (*print)(const char* line)) {
@@ -503,6 +829,8 @@ int runSelfTests(void (*print)(const char* line)) {
   testTdsSampler();
   testAdvisor();
   testTasteModel();
+  testEspGuide();
+  testPourGuide();
   char line[80];
   snprintf(line, sizeof(line), "[TEST] Resultado: %d OK, %d FALLOS", g_pass, g_fail);
   g_print(line);
