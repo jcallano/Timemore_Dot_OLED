@@ -62,15 +62,15 @@
 #include <stdarg.h>
 
 // Módulos puros (sin Arduino ni estado global), probados con el autotest ('X' por el monitor serie)
-#include "src/timemore_protocol.h"
-#include "src/flow_engine.h"
-#include "src/selftest.h"
-#include "src/bookoo_protocol.h"
-#include "src/difluid_protocol.h"
-#include "src/tds_sampler.h"
-#include "src/brew_advisor.h"
-#include "src/taste_model.h"
-#include "src/pour_segmenter.h"
+#include "src/core/timemore_protocol.h"
+#include "src/core/flow_engine.h"
+#include "src/core/selftest.h"
+#include "src/core/bookoo_protocol.h"
+#include "src/core/difluid_protocol.h"
+#include "src/core/tds_sampler.h"
+#include "src/core/brew_advisor.h"
+#include "src/core/taste_model.h"
+#include "src/core/pour_segmenter.h"
 
 // Idioma de la pantalla (Menú -> Language). Los mensajes del monitor serie siguen en español.
 bool uiEnglish = true;

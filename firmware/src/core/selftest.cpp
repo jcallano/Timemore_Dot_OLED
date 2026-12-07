@@ -50,7 +50,7 @@ size_t weightFrame(uint8_t* out, size_t cap, int32_t tenths, int16_t flowTenths 
 }
 
 void testProtocol() {
-  g_print("[TEST] Protocolo Timemore (src/timemore_protocol)");
+  g_print("[TEST] Protocolo Timemore (core/timemore_protocol)");
   uint8_t buf[64];
 
   // CRC conocido del protocolo Modbus/Open Scale: "123456789" -> 0x4B37
@@ -169,7 +169,7 @@ struct PourSim {
 };
 
 void testFlowEngine() {
-  g_print("[TEST] Motor de caudal (src/flow_engine)");
+  g_print("[TEST] Motor de caudal (core/flow_engine)");
 
   PourSim s;
   s.run(0.0f, 1000);
@@ -247,7 +247,7 @@ struct SegSim {
 };
 
 void testPourSegmenter() {
-  g_print("[TEST] Vertidos y toques (src/pour_segmenter)");
+  g_print("[TEST] Vertidos y toques (core/pour_segmenter)");
 
   SegSim s;
   s.run(0.0f, 1000);

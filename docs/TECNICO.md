@@ -72,7 +72,7 @@ No hace falta ninguna librería de pantalla ni de LED: el driver de la OLED (fue
 1. **Intervalo BLE de 15 ms.** La Dot no pide cambiar el intervalo, pero el enlace quedaba en 60 ms. Si el intervalo supera 20 ms, el display vuelve a pedir 10-15 ms, y la Dot lo acepta a la primera (medido: **60 ms → 15 ms**).
 2. **Tara por software** en el ESP32. No se envía la tara a la Dot, para evitar su *zero-lock*, que retrasa las lecturas tras tarar. Si se levanta la jarra para remover o servir, la tara se conserva. Si se pulsa el botón de tara de la propia Dot, se detecta (el peso sube poco a poco desde 0) y la tara del display se anula.
 3. **MTU grande: la cola de la Dot no crece.** La Dot envía como máximo una notificación cada 100 ms. Con el MTU por defecto (23 bytes) solo cabe una trama de peso por notificación, y cada respuesta a un comando o aviso de batería retrasaba el peso 100 ms para siempre (hasta ~2,4 s tras unos minutos). Ahora se negocia MTU 247 un segundo después de suscribirse: la Dot junta varias tramas por notificación y vacía su cola. De cada notificación se usa la trama de peso (`A5 5A 01 01`) más reciente. Detalles en [`COLA_DOT_MTU.md`](./COLA_DOT_MTU.md).
-4. **Motor de caudal** ([`src/flow_engine.*`](../firmware/src/flow_engine.h)). Combina una ventana de unos 350 ms, una mediana de 3, una EMA adaptativa (α 0.75/0.55/0.35/0.20), histéresis visual de 0.18 g/s y corte por "marca de agua": sin ganancia neta en 300 ms, el caudal pasa a 0.
+4. **Motor de caudal** ([`src/core/flow_engine.*`](../firmware/src/core/flow_engine.h)). Combina una ventana de unos 350 ms, una mediana de 3, una EMA adaptativa (α 0.75/0.55/0.35/0.20), histéresis visual de 0.18 g/s y corte por "marca de agua": sin ganancia neta en 300 ms, el caudal pasa a 0.
 5. **Sin carreras entre núcleos.** La tarea BLE (núcleo 0) solo decodifica y encola cada muestra con su hora; `loop()` (núcleo 1) es el único que toca el peso, la tara y el caudal.
 6. **Conexión no bloqueante.** El `connect()` es asíncrono y el descubrimiento se completa en `loop()`. El encoder y la pantalla no se congelan mientras busca la báscula. Una báscula nueva que conecta pero no manda peso (ni ninguna trama Open Scale) en 10 s, o en la que no se puede suscribir, se desconecta y se aparta **60 s** (`rejectMac`, hasta 4 a la vez) para no reconectar en bucle. Antes se apartaba hasta el siguiente reinicio, y una Dot de verdad que tardaba en mandar peso (recién encendida, o con la app del móvil conectada) se quedaba bloqueada incluso tras *Re-vincular*. *Re-vincular* vacía la lista (`clearRejectedMacs`).
 7. **OLED por páginas.** Solo se envían las franjas de 8 filas que cambian. Un volcado completo tarda unos **14-16 ms** (medido); con la pantalla quieta no se transmite nada.
@@ -96,7 +96,7 @@ Dot --(0xFFF1, 10 Hz)--> ESP32-S3 --(0x0FFE/0xFF11, trama 03 0B de 20 bytes)--> 
 - Inicio y parada arrancan y cortan un **shot** de `45_espresso.ino` en cualquier modo: se guarda en el historial de shots con la preinfusión medida desde el inicio y el goteo de los 3 s siguientes a la parada.
 - Enlace con la cafetera: 15-30 ms. Anuncio sin cafetera conectada: 60-100 ms.
 - El rebase se mide como el peso 3 s después del `STOP` menos el peso en el instante del `STOP`.
-- Protocolo en [`src/bookoo_protocol.*`](../firmware/src/bookoo_protocol.h); análisis previo en [`PLAN_PUENTE_BOOKOO.md`](./PLAN_PUENTE_BOOKOO.md).
+- Protocolo en [`src/core/bookoo_protocol.*`](../firmware/src/core/bookoo_protocol.h); análisis previo en [`PLAN_PUENTE_BOOKOO.md`](./PLAN_PUENTE_BOOKOO.md).
 
 ### 4.1 BooKoo Mini como báscula
 
@@ -236,7 +236,7 @@ Los tiempos que no caben en `PourOverRecord` (272 B sin hueco) van en una tabla 
 
 ### 8.2 Vertidos y toques de la tetera
 
-[`src/pour_segmenter.*`](../firmware/src/pour_segmenter.h), módulo puro con autotest. Recibe cada lectura (peso neto y caudal del motor de caudal, ~10 Hz). Un candidato empieza con ≥ 0,8 g/s y termina con ≤ 0,25 g/s; se juzga 0,8 s después, con el peso asentado:
+[`src/core/pour_segmenter.*`](../firmware/src/core/pour_segmenter.h), módulo puro con autotest. Recibe cada lectura (peso neto y caudal del motor de caudal, ~10 Hz). Un candidato empieza con ≥ 0,8 g/s y termina con ≤ 0,25 g/s; se juzga 0,8 s después, con el peso asentado:
 
 - **Vertido** si deja ≥ 4 g de agua y duró ≥ 1 s. Si empieza menos de 3 s después del anterior, es la misma tanda (la mano se recoloca).
 - **Toque** si no: un golpe del pico contra el filtro sube el peso y lo devuelve a donde estaba. No cuenta como vertido; se cuenta aparte (`TAP` en el perfil) y su pico de caudal no entra en el máximo del registro.
@@ -313,11 +313,13 @@ Todo el firmware está en [`firmware/`](../firmware/); la carpeta y la pestaña 
 | `82_pantalla_guia.ino` | Pantallas de las guías: paso, resumen y perfil en vivo del pour-over; pasos y resúmenes del espresso y la AeroPress |
 | `85_controles.ino` | Encoder, multiclic, BOOT y órdenes por serie |
 | `90_app.ino` | `setup()` y `loop()` |
-| `src/timemore_protocol.*` | **Módulo puro**: decodificación de notificaciones y construcción de tramas Open Scale (CRC16) |
-| `src/flow_engine.*` | **Módulo puro**: motor de caudal |
-| `src/pour_segmenter.*` | **Módulo puro**: vertidos y toques de la tetera |
-| `src/bookoo_protocol.*` | **Módulo puro**: tramas BooKoo, en los dos sentidos (puente: peso, comandos de la cafetera y anuncio; cliente de la Mini: lectura del peso y órdenes) |
-| `src/selftest.*` | Autotest de los módulos puros (orden `x`) |
+| `src/core/timemore_protocol.*` | **Módulo puro**: decodificación de notificaciones y construcción de tramas Open Scale (CRC16) |
+| `src/core/flow_engine.*` | **Módulo puro**: motor de caudal |
+| `src/core/pour_segmenter.*` | **Módulo puro**: vertidos y toques de la tetera |
+| `src/core/bookoo_protocol.*` | **Módulo puro**: tramas BooKoo, en los dos sentidos (puente: peso, comandos de la cafetera y anuncio; cliente de la Mini: lectura del peso y órdenes) |
+| `src/core/selftest.*` | Autotest de los módulos puros (orden `x`) |
+| `src/core/` | **Núcleo común** con el panel de 7" (`Timemore_Dot_Core`): los módulos puros de arriba más `difluid_protocol`, `tds_sampler`, `brew_advisor` y `taste_model`. Es una copia: no se edita aquí, se trae del repo del núcleo con `tools/sync_core.ps1` (su versión, en `src/core/CORE_VERSION`) |
+| `../tools/sync_core.ps1` | (fuera del sketch) Copia el núcleo común en `firmware/src/core` y anota su versión; `-Check` solo dice qué cambiaría |
 | `partitions.csv` | Tabla de particiones de 8 MB |
 | `../tools/oled_capture.js` | (fuera del sketch) Convierte los volcados de pantalla de la orden `s` en PNG |
 | `../tools/oled_gif.js` | (fuera del sketch) Convierte una serie de volcados en un GIF animado |
