@@ -65,6 +65,10 @@ Es la pantalla al encender. El peso se ve siempre en grande y lo acompaña una d
 
 **Barra superior de las guías:** a la izquierda, el paso; a la derecha, el número de paso (`3/10`) o el cronómetro y un recuadro negro que alterna cada 3 s entre la **báscula con su batería** (`MINI 90%`, `DOT 85%`) y la **batería del display** (icono y porcentaje). Si no cabe todo, se quita el número de paso; el cronómetro no se quita nunca. Sin báscula, dice `SIN DOT`, `SIN MINI` o `SIN BASC.`, según la elegida en el menú.
 
+| Báscula y su batería | 3 s después: batería del display |
+| :---: | :---: |
+| <img src="docs/img/pantallas/guia/01_listo.png" width="340" alt="Barra superior: POUR-OVER y el recuadro DOT 100%"> | <img src="docs/img/pantallas/guia/00_barra_display.png" width="340" alt="Barra superior: POUR-OVER y el recuadro con el icono de batería del display y 100%"> |
+
 | Vista 1 · Báscula | Espresso, vista 2 · Caudal | Espresso, vista 3 · Gráfica |
 | :---: | :---: | :---: |
 | <img src="docs/img/pantallas/06_vista1_bascula.png" width="260" alt="Vista báscula: peso gigante"> | <img src="docs/img/pantallas/07_vista2_caudal.png" width="260" alt="Vista caudal: barra y caudal en g/s"> | <img src="docs/img/pantallas/08_vista3_grafica.png" width="260" alt="Vista gráfica: curva del caudal en vivo"> |
@@ -91,7 +95,7 @@ El pour-over va por pasos. **Girar el encoder una muesca pasa al paso siguiente*
 
 | Receta (`POUR-OVER`) | Editando la receta |
 | :---: | :---: |
-| <img src="docs/img/pantallas/guia/01_listo.png" width="340" alt="Receta: dosis 13 g, ratio 1:17, 221 g de agua, bloom x3 = 39 g, molienda 2,0 y agua a 90 °C"> | <img src="docs/img/pantallas/guia/01b_receta.png" width="340" alt="Receta en edición: la molienda resaltada; girar la ajusta"> |
+| <img src="docs/img/pantallas/guia/01_listo.png" width="340" alt="Receta: dosis 13 g, ratio 1:17, 221 g de agua, bloom x3 = 39 g, molienda 2,0 y agua a 90 °C; arriba, DOT 100%"> | <img src="docs/img/pantallas/guia/01b_receta.png" width="340" alt="Receta en edición: la molienda resaltada; girar la ajusta"> |
 
 | Paso | Lo que haces | Lo que hace el aparato |
 | :--- | :--- | :--- |
@@ -123,7 +127,7 @@ Desde el resumen, **girar** vuelve a la receta para el siguiente café. Si tiene
 | **Resumen** | **Perfil en vivo (vista 2)** | **Menú** |
 | <img src="docs/img/pantallas/guia/11_resumen.png" width="260" alt="Resumen: 250 g de agua, 1:16.5, agua a 90 °C, yield 215 g, bloom y 3 tandas, bloom 0:29, drawdown 0:40, dosis 15,1 g"> | <img src="docs/img/pantallas/guia/12_perfil.png" width="260" alt="Perfil: peso acumulado, barras de caudal, línea del objetivo y fin del bloom"> | <img src="docs/img/pantallas/guia/14_menu.png" width="260" alt="Menú de pour-over: TDS, bolsa #3, café nuevo en #3 y sentido del molino"> |
 
-*Capturas de la demostración `v` y de la báscula simulada del monitor serie ([TECNICO.md](./docs/TECNICO.md#5-monitor-serie-115200)): 15,3 g de granos, 15,1 g de café molido, 250 g de agua, bloom de 45 g y un toque de la tetera durante la espera. Sin báscula conectada, el recuadro de la báscula no aparece.*
+*Capturas de la demostración `v` y de la báscula simulada del monitor serie ([TECNICO.md](./docs/TECNICO.md#5-monitor-serie-115200)): 15,3 g de granos, 15,1 g de café molido, 250 g de agua, bloom de 45 g y un toque de la tetera durante la espera. En la demo y con la báscula simulada no hay báscula conectada, así que el recuadro de la báscula no aparece.*
 
 **El medidor de caudal** va de 0 a 10 g/s y tiene tres zonas: lento, la **zona ideal de 3,5 a 7,5 g/s** (entre las dos muescas) y demasiado rápido (la barra sale rayada).
 
