@@ -14,7 +14,7 @@ Para quien quiera montar, compilar o modificar el dispositivo. El uso diario est
 | Carga | **TP4056 USB-C con protección** (DW01A) | Carga de la celda y protección |
 | Batería | **Celda 18650** en portapilas | Alimentación |
 | Interruptor | **MTS-103** (palanca, rosca M6) | ON/OFF en la línea OUT+ → 5V |
-| Báscula | **Timemore Black Mirror Dot** (`Phyplus PHY6222`) | Peso por BLE |
+| Báscula | **Timemore Black Mirror Dot** (`Phyplus PHY6222`) o **BooKoo Mini** | Peso por BLE (una a la vez) |
 
 ### 1.1 Conexiones
 
@@ -62,7 +62,7 @@ No hace falta ninguna librería de pantalla ni de LED: el driver de la OLED (fue
   esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB
   ```
 - [`firmware/partitions.csv`](../firmware/partitions.csv) (incluido en el sketch) fija la tabla de 8 MB con dos apps de 3.2 MB. La NVS se mantiene en `0x9000`, así que se conservan la báscula vinculada, la dosis y el historial. **Al cambiar de tabla, la primera carga debe hacerse por USB.**
-- El firmware ocupa unos 694 KB (20 % de la app). Usa el Wi-Fi solo al arrancar (la hora, 75_wifi_time.ino) y al enviar cafés a Beanconqueror (8.4), siempre con el Bluetooth apagado.
+- El firmware ocupa unos 1,44 MB (43 % de la app). Usa el Wi-Fi solo al arrancar (la hora, 75_wifi_time.ino) y al enviar cafés a Beanconqueror (8.4), siempre con el Bluetooth apagado.
 - Para publicar una versión que se pueda cargar por Bluetooth: *Sketch → Export Compiled Binary* y sube **`firmware.ino.bin`** (no el `merged` ni el `bootloader`) como archivo de una *release* de GitHub.
 
 ---
@@ -98,6 +98,16 @@ Dot --(0xFFF1, 10 Hz)--> ESP32-S3 --(0x0FFE/0xFF11, trama 03 0B de 20 bytes)--> 
 - El rebase se mide como el peso 3 s después del `STOP` menos el peso en el instante del `STOP`.
 - Protocolo en [`src/bookoo_protocol.*`](../firmware/src/bookoo_protocol.h); análisis previo en [`PLAN_PUENTE_BOOKOO.md`](./PLAN_PUENTE_BOOKOO.md).
 
+### 4.1 BooKoo Mini como báscula
+
+El mismo protocolo, del otro lado: el display es **central** de una BooKoo Mini real. Referencia: el protocolo oficial de BooKoo ([`BooKooCode/OpenSource`](https://github.com/BooKooCode/OpenSource), `bookoo_mini_scale/protocols.md`, licencia MIT).
+
+- **Una báscula por workflow.** `scalePref` (NVS `sc_pref` en `tmdot_pours`): AUTO, DOT o MINI. En el escaneo, `handleScannedDevice()` decide el tipo de la candidata (`candidateKind`) y `connectedScaleKind` dice cuál está conectada; las dos usan el mismo cliente NimBLE y la misma cola de muestras.
+- **Reconocimiento:** nombre que contiene `BOOKOO_SC` (como Beanconqueror). Con una Mini ya vinculada, solo su MAC (NVS `bk_mac` / `bk_type` en `tmdot_oled`, junto a la de la Dot; *Re-vincular* borra las dos). **Con el puente encendido nunca se acepta una Mini**: la Mini se conecta directa a la Wendougee y el puente es para la Dot; elegir MINI apaga el puente (`setScalePref()`).
+- **Peso:** notificación de `0xFF11`, trama `03 0B` de 20 bytes (`bkproto::parseWeightFrame()`): cronómetro (uint24, ms), peso (centésimas, signo `'-'`), caudal, batería, standby, pitido y suavizado, con XOR. Las tramas con el XOR mal se descartan (`bookooBadXorFrames`). El peso bruto entra en la misma cola que el de la Dot: tara por software, guías, detección de la tara física y trazas no cambian. Medido con una Mini: 10 Hz exactos (89-106 ms entre muestras), sin huecos.
+- **Órdenes** por `0xFF12` (`bkproto::buildCommand()`, `03 0A cmd d1 d2 xor`): el sondeo de cada 25 s es `0x25` (reiniciar la cuenta del auto-apagado, firmware de la Mini ≥ V1.4.3). Sin MTU grande, sin sondeo de batería (viene en cada trama) y sin imponer el intervalo de conexión: eso es para la cola de la Dot.
+- **Modo de la Mini:** el protocolo no permite cambiarlo. Si su cronómetro avanza sin que se le pida, no está en el modo de solo peso: la barra de estado muestra `[MODO]` durante 3 s (`bookooTimerMovedMs`).
+
 ---
 
 ## 5. Monitor serie (115200)
@@ -106,8 +116,9 @@ Dot --(0xFFF1, 10 Hz)--> ESP32-S3 --(0x0FFE/0xFF11, trama 03 0B de 20 bytes)--> 
 | :--- | :--- |
 | `t` | Tara |
 | `c` | Cronómetro a 0 |
-| `r` | Olvidar la báscula vinculada |
+| `r` | Olvidar las básculas vinculadas |
 | `b` | Activar / desactivar el puente BooKoo |
+| `%` | Báscula del workflow: AUTO → DOT → MINI (como *Menú → Báscula*) |
 | `x` | **Autotest** de los módulos puros (protocolo, motor de caudal, vertidos y toques, puente BooKoo, R2, consejo y red del gusto), con resultado OK/FALLO por caso |
 | `q` | **Sonda de la cola de la Dot**: envía `02 08` y mide cuánto tarda la respuesta. Con la cola vacía, unos 100 ms |
 | `s` | **Captura de pantalla**: vuelca el framebuffer de la OLED en hexadecimal (`[FB] BEGIN` … `[FB] END`) |
@@ -119,9 +130,17 @@ Dot --(0xFFF1, 10 Hz)--> ESP32-S3 --(0x0FFE/0xFF11, trama 03 0B de 20 bytes)--> 
 | `w` / `W` | **Enviar a Beanconqueror** el último pour-over (8.4): con la red guardada / forzando la red propia. Durante la sesión, `s` captura la pantalla y `x` la cierra |
 | `m` | Abrir el menú |
 | `e` | **Espresso en vivo** con la receta actual: tara, clic, 7 s de preinfusión, flujo de hasta 2 g/s, clic al llegar al punto de corte y goteo. El shot se guarda solo en RAM; al acabar se restauran el modo, el número del siguiente shot y el goteo aprendido |
-| `k` | Cambiar de modo (pour-over ↔ espresso), como *Menú → Modo* |
+| `k` | Cambiar de modo (pour-over → espresso → AeroPress), como *Menú → Modo* |
 | `v` | **V60 guiado en vivo** (unos 3 min): pone un vaso de 50 g y gira, echa 15,3 g de granos y quita el vaso, pone un server de 300 g y gira, pone el V60 (125 g) y gira, echa 15,1 g de café molido y gira a Bloom, vierte la receta de `d` en tiempo real con un toque de la tetera a los 20 s, gira al acabar el bloom, al acabar de verter y al acabar el drawdown, quita el V60 (yield 215 g) y gira al resumen. El peso simulado entra en la cola de muestras a 10 Hz en lugar del de la Dot y recorre todo el firmware. El pour-over se guarda solo en RAM y su traza, marcada como demo; al acabar se restauran la receta y el número del siguiente pour-over |
-| `<` / `>` / `.` / `:` | Giro del encoder hacia atrás / adelante, clic y doble clic simulados |
+| `<` / `>` / `.` / `:` / `;` | Giro del encoder hacia atrás / adelante, clic, doble clic y pulsación larga simulados |
+| `=<g>` | **Báscula simulada**: fija el peso bruto (por ejemplo `=300`) en lugar del de la báscula; `=-1` la apaga. Como la demo, no escribe en la NVS: los pesos, vasos, retenciones y goteo que se aprenden con ella quedan solo en RAM |
+| `+<g>` / `*<g/s>` | Báscula simulada: vierte esos gramos / caudal del vertido (4 g/s por defecto; ~2 para un espresso) |
+| `?` | Vasos que recuerda la guía de espresso y AeroPress, retención media y goteo aprendido. Útil para simular con los pesos de tus vasos sin que salte `OTRO VASO?` |
+| `^<g>` | Fija el goteo aprendido del espresso (0-8 g) y lo guarda |
+| `p` | Pantalla *Tu gusto* del modo actual |
+| `#` | Reinicia las redes neuronales del gusto (sin tocar las valoraciones; *Menú → Reiniciar gusto* hace además lo de 8.5) |
+| `y` / `o` / `u` / `j` | Pantalla TDS del último café / cero del R2 / medir / TDS simulado (1,61 %) y "¿cómo sabe?" |
+| `z<s>` | Poner el reloj (segundos desde 1970, UTC) |
 | `l` | **Lista de trazas** guardadas (número, pour-over, muestras, eventos, receta y fecha) |
 | `f<n>` | **Vuelca la traza n en CSV** (`[CSV] BEGIN` … `[CSV] END`); `f` sola, la última. Ver 8.3 |
 
@@ -131,15 +150,15 @@ Dot --(0xFFF1, 10 Hz)--> ESP32-S3 --(0x0FFE/0xFF11, trama 03 0B de 20 bytes)--> 
 node tools/oled_capture.js captura.log docs/img/pantallas nombre1 nombre2 ...
 ```
 
-Cada bloque `[FB]` se convierte en un PNG con aspecto de OLED. El script no tiene dependencias, solo usa Node.js. Las capturas del manual se hicieron así, con la secuencia `d s g s i s m s 0 s 1 s 2 s 3 s`.
+Cada bloque `[FB]` se convierte en un PNG con aspecto de OLED. El script no tiene dependencias, solo usa Node.js. Las capturas del manual se hicieron así: las de la preparación del pour-over con la demostración `v`, y las de los pasos de pesar, el espresso y la AeroPress con la báscula simulada (`=`, `+`, `*`) y los controles simulados (`>`, `.`, `:`, `;`), con los pesos de los vasos que da `?`.
 
-**GIF animado:** `node tools/oled_gif.js captura.log salida.gif [ms por fotograma]` convierte todos los bloques `[FB]` del log en un GIF. Una línea `[GIF] DELAY <ms>` antes de un bloque alarga ese fotograma. El GIF del README se hizo con `v` y una orden `s` por segundo durante 2:52, más `g s` e `i s` con `[GIF] DELAY` de 4 s. A 100 ms por fotograma queda acelerado 10 veces. Solo guarda la zona que cambia en cada fotograma: 171 fotogramas en 170 KB.
+**GIF animado:** `node tools/oled_gif.js captura.log salida.gif [ms por fotograma]` convierte todos los bloques `[FB]` del log en un GIF. Una línea `[GIF] DELAY <ms>` antes de un bloque alarga ese fotograma. El GIF del V60 del README se hizo con `v` y una orden `s` cada 1,5 s durante 3:20, a 150 ms por fotograma: queda acelerado 10 veces. Solo guarda la zona que cambia en cada fotograma: 119 fotogramas en 205 KB.
 
-Con un ordenador conectado por USB, el aparato no entra en reposo, porque el reposo apaga el USB y no se podría cargar firmware ni usar el monitor serie. Lo detecta con `HWCDC::isPlugged()`; con un cargador sin datos sí duerme.
+Con un ordenador conectado por USB, el aparato no entra en reposo, porque el reposo apaga el USB y no se podría cargar firmware ni usar el monitor serie. Lo detecta con `HWCDC::isPlugged()`. Como el PC puede suspender el puerto USB (y entonces dejan de llegar las tramas SOF que mira `isPlugged()`), tampoco duerme mientras carga o tiene alimentación externa (`localBattCharging`). Con la batería sola, sí duerme.
 
-Cada 5 s se imprime `[STATUS]` con la conexión, el peso, el caudal, las baterías, el intervalo BLE, los paquetes recibidos, el tiempo de volcado de la OLED y el diagnóstico del divisor. Con la Dot conectada se añade `[LINK]`: el MTU negociado, las notificaciones con varias tramas (`tramas juntadas N/M`) y el resultado de la última sonda. Con el puente activo, `[BOOKOO]` indica el nombre anunciado, si la cafetera está conectada y suscrita, y las tramas y comandos intercambiados.
+Cada 5 s se imprime `[STATUS]` con la báscula conectada (`Dot=` o `Mini=`), el peso, el caudal, las baterías, el intervalo BLE, los paquetes recibidos, el tiempo de volcado de la OLED y el diagnóstico del divisor. Con una báscula conectada se añade `[LINK]`: el MTU negociado, las notificaciones con varias tramas (`tramas juntadas N/M`) y el resultado de la última sonda. Con la Dot, `[BATDOT]` muestra los bytes crudos de su trama de batería (`03 64` = 3 barras, 100 %), para seguir cómo baja. Con el puente activo, `[BOOKOO]` indica el nombre anunciado, si la cafetera está conectada y suscrita, y las tramas y comandos intercambiados.
 
-La vinculación de la Dot solo acepta un dispositivo con servicio Timemore (`0xFFF0`/`0xFFE0`) o nombre Timemore; su MAC se guarda en la NVS al recibir la primera trama válida.
+La vinculación de la Dot solo acepta un dispositivo con servicio Timemore (`0xFFF0`/`0xFFE0`) o nombre Timemore; la de la Mini, un nombre con `BOOKOO_SC` (4.1). La MAC se guarda en la NVS al recibir la primera trama válida.
 
 ---
 
@@ -154,17 +173,37 @@ La vinculación de la Dot solo acepta un dispositivo con servicio Timemore (`0xF
 
 ---
 
-## 7. Modo espresso por dentro
+## 7. Espresso y AeroPress por dentro
+
+### 7.1 Guía de espresso y AeroPress
+
+[`48_guia_espresso.ino`](../firmware/48_guia_espresso.ino): un solo motor para los dos (`EspStep`), con los mismos controles que el pour-over guiado (8.1).
+
+```text
+Espresso:  Receta -> Dosificador -> Granos -> Vaso molino -> Café molido -> Puck -> Taza -> Shot -> Resumen
+AeroPress: Receta -> Dosificador -> Granos -> Vaso molino -> Café molido -> Taza -> AeroPress
+           -> Agua -> Infusión -> Prensado -> Bebida -> Resumen
+```
+
+- **Pasos de pesar:** al entrar, tara automática (los vasos, contra la báscula vacía guardada al salir de la receta: `espgEmptyRaw`). Girar guarda el peso cuando está quieto y avanza; 1 clic tara. Si al entrar sigue algo de antes en la báscula (≥ 5 g: el dosificador, o la taza en la AeroPress invertida), se pide quitarlo (`espgNeedsClear`).
+- **Vasos recordados** (NVS `tmdot_pours`): `v_dos` (dosificador), `v_mol` (vaso del molino), `v_taza` (taza de espresso), `v_tazaA` (taza de la AeroPress). Si el peso difiere más de 2 g del recordado, avisa una vez (`OTRO VASO?` / `OTRA TAZA?`) y girar otra vez lo confirma y lo guarda. La taza no puede pesar como el vaso del molino (vacío o con el café). La dosis muy alejada de la receta también pide confirmación (`DOSIS RARA?`).
+- **Retención del molino:** anillo de las 10 últimas (granos − café molido, ×10) en `e_ret` / `e_retn`, de todos los métodos guiados por este motor; descarta |r| > 3 g. Los granos objetivo son la dosis de la receta más la media.
+- **Puntos de no retorno:** el café molido en el vaso (ni se vuelve atrás ni se tara); después, los pasos de la dosis; en la AeroPress, con el agua ya dentro, los anteriores. En el shot, girar no hace nada y 2 clics cortan (nunca cancelan).
+- **AeroPress:** receta `a_dose`, `a_ratio` (5-20), `a_steep` (10-600 s, de 5 en 5), `a_temp`, `a_inv` y la molienda `grind_a`. En Agua, la tara es la AeroPress con el café y el cronómetro arranca con el primer agua; la Infusión es una cuenta atrás de `a_steep`; el Prensado cuenta su propio tiempo; en Bebida, la bebida es el bruto menos la taza (normal: al quitar la AeroPress; invertida: con la taza sola). Se guarda como un `PourOverRecord` con `method = 1` (se ve como `A<n>` en el historial) y la bebida medida con `storeMeasuredBeverage()`.
+- **Con la cafetera conectada por el puente**, en espresso manda la cafetera y la guía no se usa (`espgActive()`).
+- **La báscula simulada** (`=`, 5) pone `demoLiveActive`: los vasos, la retención, el goteo y los registros se quedan en RAM.
+
+### 7.2 El shot
 
 - **Ciclo** (`shotPhase`): `Idle` → `Running` (1 clic, la cafetera o la primera gota) → `Settling` (3 s tras un corte manual o de la cafetera, para medir el goteo; 0,3 s si terminó solo) → guarda y vuelve a `Idle`.
 - **Primera gota**: 0,3 g netos en la taza. La preinfusión es el tiempo desde el inicio hasta ese momento; solo es válida si el shot arrancó con clic o con la cafetera.
-- **Arranque solo**: peso ≥ 0,5 g, caudal ≥ 0,3 g/s y una subida de peso posterior a la tara. Solo se arma con una tara (2 clics), para que poner la taza no lo dispare.
+- **Arranque solo**: peso ≥ 0,5 g, caudal ≥ 0,3 g/s y una subida de peso posterior a la tara. Solo se arma al entrar en el paso Shot o con una tara (2 clics), para que poner la taza no lo dispare.
 - **Fin solo**: tras la primera gota, 4 s sin que el peso suba (y al menos 3 g). El cronómetro se para en el instante de la última subida. Tope de seguridad: 120 s.
-- **Punto de corte** = dosis × ratio − goteo aprendido. El goteo (`espRebaseAvgGrams`, 2 g de partida) se actualiza con una media móvil (0,7 / 0,3) en cada shot cortado a mano o por la cafetera, y se guarda en la NVS. El LED pasa a amarillo 3 g antes y a rojo en el punto de corte (no en los shots de la cafetera, que corta sola).
+- **Punto de corte** = dosis × ratio − goteo aprendido (la dosis es la pesada en la guía, si la hay). El goteo (`espRebaseAvgGrams`, 2 g de partida) se actualiza con una media móvil (0,7 / 0,3) en cada shot real cortado a mano o por la cafetera (no con la báscula simulada), y se guarda en la NVS. El LED pasa a amarillo 3 g antes y a rojo en el punto de corte (no en los shots de la cafetera, que corta sola).
 - **Muestreo** a 5 Hz en el mismo búfer de PSRAM que el pour-over; el registro guarda 60 puntos de peso y caudal.
 - **`ShotRecord`** (148 bytes, `static_assert`): id, duración y preinfusión en décimas, tiempo objetivo, banderas (corte de la cafetera, fin solo, preinfusión válida), dosis, bebida, objetivo, peso al cortar y las dos curvas. Anillo de 10 en el espacio NVS `tmdot_shots` (`s_0`…`s_9`, `next_id`), como los pour-overs.
 - **Ajustes** en `tmdot_pours`: `mode`, `esp_dose`, `esp_ratio`, `esp_tsec`, `esp_reb`.
-- **Menú**: las opciones se construyen según el modo (`buildMenuItems()` con identificadores `MI_*`), así que los números cambian entre los dos modos.
+- **Menú**: las opciones se construyen según el modo (`buildMenuItems()` con identificadores `MI_*`), así que los números cambian entre los tres modos. Las opciones que borran (historial, gusto, retención, café nuevo en la bolsa) piden un segundo clic en 4 s (`menuConfirmArmed()`).
 
 ---
 
@@ -172,25 +211,28 @@ La vinculación de la Dot solo acepta un dispositivo con servicio Timemore (`0xF
 
 ### 8.1 Pasos y tara en dos capas
 
-[`41_guia.ino`](../firmware/41_guia.ino): `Listo → Granos → Server → V60 → Café molido → Bloom → Vertidos → Drawdown → Yield → Resumen` (`GuideStep`; `Beans` y `Ground` van al final del enum para no cambiar el número de los pasos en las trazas ya guardadas). **Solo el giro del encoder cambia de paso**: el peso mide y avisa, pero nunca avanza solo, porque en la encimera el montaje se toca sin querer. Una muesca es un paso; tras cada cambio se ignoran los giros durante 350 ms para que un giro rápido no salte varios. Girar hacia atrás deshace lo que hizo el paso.
+[`41_guia.ino`](../firmware/41_guia.ino): `Pour-over (receta) → Vaso → Granos → Server → V60 → Café molido → Bloom → Vertidos → Drawdown → Yield → Resumen` (`GuideStep`; `Beans`, `Ground` y `Cup` van al final del enum para no cambiar el número de los pasos en las trazas ya guardadas). **Solo el giro del encoder cambia de paso**: el peso mide y avisa, pero nunca avanza solo, porque en la encimera el montaje se toca sin querer. Una muesca es un paso; tras cada cambio se ignoran los giros durante 350 ms para que un giro rápido no salte varios. Girar hacia atrás deshace lo que hizo el paso.
 
-| Paso al que se entra | Qué hace |
+**Pasos de pesar** (Vaso, Granos, Server, V60, Café molido), todos iguales: al entrar, la báscula se tara sola (`guideEntryTare[]` guarda la tara de entrada de cada paso, para volver atrás). Girar marca el paso como pendiente (`guidePendingAdvance`) y guarda el peso cuando lleva quieto `GUIDE_SAVE_SETTLE_MS` (600 ms, para el peso que llega tarde al dejar el objeto). 1 clic tara. Vaso, Granos y Café molido son opcionales (con ~0 g se saltan); Server y V60 no dejan avanzar vacíos. Volver atrás a un paso y girar sin tocar nada conserva lo guardado (`guideRevisit`).
+
+| Paso | Qué guarda |
 | :--- | :--- |
-| Granos | Guarda la tara anterior (para deshacer y para volver a Listo) y empieza la traza. En cuanto el bruto está quieto (±0,3 g durante 0,7 s; como mucho 3 s) guarda `cupRawGrams` (el vaso) y pone la tara ahí. Los granos son el último neto quieto entre 1 y 100 g; cuando el neto baja de −0,5 g (se quitó el vaso) quedan fijados, para que el server puesto después no cuente. 2 clics vuelven a tarar y a empezar |
-| Server | Fija los granos (`guideBeansG`, evento `granos`; 0 = no se pesaron) y, con el peso quieto, guarda `serverRawGrams` y pone la tara ahí |
-| V60 | Igual con el V60 vacío: `dripperEmptyRawGrams` y tara. El server sigue guardado |
-| Café molido | Muestra el neto (el café que se echa). Al girar, si está entre 1 y 100 g es la dosis (`guideGroundG`, evento `molido`) y tara ahí (`dripperRawGrams`); si no (el café ya estaba al tarar el V60), no toca la tara |
-| Bloom | Arma la preparación: muestras, segmentador y marcas a cero. El cronómetro arranca con el primer chorro que deja ≥ 2 g (con la hora del inicio del chorro), o con ≥ 5 g y ≥ 0,3 g/s si el chorro es muy lento |
+| Vaso | Al salir de la receta guarda la tara anterior y la báscula vacía (`guideEmptyRaw`) y empieza la traza. Guarda el vaso (`guideCupG`) |
+| Granos | Los granos (`guideBeansG`, evento `granos`; 0 = no se pesaron) |
+| Server | `serverRawGrams`, tarado contra la báscula vacía de la receta (no hace falta quitar el vaso antes de girar). Si al entrar seguía el vaso con los granos, pide quitarlo (`guideServerNeedsClear`) |
+| V60 | `dripperEmptyRawGrams` y tara. El server sigue guardado |
+| Café molido | Si está entre 1 y 100 g es la dosis (`guideGroundG`, evento `molido`) y tara ahí (`dripperRawGrams`); si no (el café ya estaba al tarar el V60), no toca la tara. Con el café en el filtro (≥ 1 g) no se tara ni se vuelve atrás |
+| Bloom | Arma la preparación: muestras, segmentador y marcas a cero. El cronómetro arranca con el primer chorro que deja ≥ 2 g (con la hora del inicio del chorro), o con ≥ 5 g y ≥ 0,3 g/s si el chorro es muy lento. Con el agua ya cayendo, girar atrás se ignora |
 | Vertidos | Marca el fin del bloom: tiempo, agua y vertidos hasta ahí |
-| Drawdown | Marca el fin del vertido: tiempo y agua total |
+| Drawdown | Marca el fin del vertido: tiempo y agua total. Una muesca atrás sin querer en Vertidos o Drawdown se recupera si se vuelve hacia delante en menos de 10 s |
 | Yield | Para el cronómetro y guarda el pour-over (`storePourRecord` con el agua marcada y el bloom que marcó el usuario). La bebida se mide al quitar el V60: neto < agua − 20 g, bebida = bruto − server entre el 40 % del agua y el agua + 2 g, quieta 1,5 s. Afina la retención aprendida, como antes la jarra |
-| Resumen | Guarda la traza en la flash. Girar otra vez vuelve a Listo (con la tara de antes del server) y, si hay un R2 vinculado, abre la medida de TDS de este pour-over |
+| Resumen | Guarda la traza en la flash. Girar otra vez vuelve a la receta (con la tara de antes) y, si hay un R2 vinculado, abre la medida de TDS de este pour-over (`openTdsScreen(true)`: desde ahí, girar en la muestra sale sin medir) |
 
-**Dosis:** `brewDoseGrams()` es el café molido pesado, si no los granos, si no la de la receta; de ella salen el agua objetivo, el bloom, la dosis y el ratio del registro y la de la traza. La receta guardada no cambia. **Retención del molino** = granos − café molido; `grinderRetentionAvg()` es la media de los guardados que pesaron las dos cosas (descarta |r| > 3 g) y el paso Granos la suma a la dosis de la barra.
+**Dosis:** `brewDoseGrams()` es el café molido pesado, si no los granos, si no la de la receta; de ella salen el agua objetivo, el bloom, la dosis y el ratio del registro y la de la traza. La receta guardada no cambia. **Retención del molino** = granos − café molido; `grinderRetentionAvg()` es la media de los guardados que pesaron las dos cosas (descarta |r| > 3 g) y el paso Granos la suma a la dosis de la barra. *Borrar retención* no borra los datos: guarda en `ret_from` el último id, y los pour-overs hasta ese id dejan de contar (en el espresso y la AeroPress vacía el anillo `e_ret`).
 
-**2 clics** hacen la tara del paso actual sin perder el server; en Bloom, Vertidos o Drawdown reinician los vertidos (vuelve a Bloom armado) y en Yield o Resumen terminan (vuelta a Listo). En Café molido, si el neto sobre el V60 vacío es de 1 g o más, se ignoran (aviso en pantalla 2,5 s): tarar borraría el café.
+**2 clics** hacen la tara del paso actual sin perder el server; en Bloom, Vertidos o Drawdown reinician los vertidos (vuelve a Bloom armado) y en Yield o Resumen terminan (vuelta a la receta). 1 clic, en los pasos de pesar, hace lo mismo que 2 clics. En Café molido, si el neto sobre el V60 vacío es de 1 g o más, se ignoran (aviso en pantalla 2,5 s): tarar borraría el café.
 
-Los tiempos que no caben en `PourOverRecord` (272 B sin hueco) van en una tabla aparte de 10 `GuideTiming` de 16 B, unida por el id, en la clave `gt2` de `tmdot_pours`: fin del bloom y fin del vertido en décimas de segundo, agua del bloom, toques descartados, temperatura del agua, peso del server, granos y café molido (décimas de g, 0 = no se pesaron). La tabla anterior (`gt1`, 12 B) se lee al arrancar y se borra al guardar la nueva. La receta se edita en el paso Listo (1 clic: dosis → ratio → bloom → molienda → agua → guardar; el giro ajusta) y no en el menú, y se guarda al salir de la edición: `dose_g`, `pr_ratio` (agua = dosis × ratio), `bloom_x` (agua del bloom de referencia = dosis × factor), `w_temp` (°C, 70-100) y la molienda del filtrado (`grind_f`). La temperatura se apunta en `GuideTiming.waterTempC` (el antiguo byte `flags`, que siempre fue 0: los registros anteriores salen sin dato) y en la cabecera de la traza (`waterTempC` y `grindX10`, en el relleno de antes); la molienda, en `BrewExtra.grindX10`. Beanconqueror recibe la temperatura en `brew.temperature`. La demostración `v` no la guarda.
+Los tiempos que no caben en `PourOverRecord` (272 B sin hueco) van en una tabla aparte de 10 `GuideTiming` de 16 B, unida por el id, en la clave `gt2` de `tmdot_pours`: fin del bloom y fin del vertido en décimas de segundo, agua del bloom, toques descartados, temperatura del agua, peso del server, granos y café molido (décimas de g, 0 = no se pesaron). La tabla anterior (`gt1`, 12 B) se lee al arrancar y se borra al guardar la nueva. La receta se edita en el primer paso, `POUR-OVER` (1 clic: dosis → ratio → bloom → molienda → agua → guardar; el giro ajusta) y no en el menú, y se guarda al salir de la edición: `dose_g`, `pr_ratio` (agua = dosis × ratio), `bloom_x` (agua del bloom de referencia = dosis × factor), `w_temp` (°C, 70-100) y la molienda del filtrado (`grind_f`). La temperatura se apunta en `GuideTiming.waterTempC` (el antiguo byte `flags`, que siempre fue 0: los registros anteriores salen sin dato) y en la cabecera de la traza (`waterTempC` y `grindX10`, en el relleno de antes); la molienda, en `BrewExtra.grindX10`. Beanconqueror recibe la temperatura en `brew.temperature`. La demostración `v` no la guarda.
 
 ### 8.2 Vertidos y toques de la tetera
 
@@ -203,7 +245,7 @@ Los umbrales son una primera aproximación; las trazas (8.3) sirven para ajustar
 
 ### 8.3 Trazas
 
-[`47_trazas.ino`](../firmware/47_trazas.ino). Desde el paso Granos hasta volver a Listo se graban en PSRAM **todas** las lecturas de la Dot (`TraceSample`, 12 B: ms, bruto, neto, caudal, estable; tope 6000 = 10 min) y los eventos (`TraceEvent`, 8 B: paso, tara, granos, café molido, cronómetro, vertido, toque, yield, vista; tope 160). Al pasar a Resumen se escriben en `/trz/NNNNN.bin` (LittleFS en la partición `spiffs` de 1,5 MB; la primera vez se formatea), con una cabecera (número, pour-over, fecha, receta, server, marca de demo). Se conservan las 8 últimas; el número sigue en la NVS (`trz_seq`). Escribir una traza de 3 min tarda unos 150 ms.
+[`47_trazas.ino`](../firmware/47_trazas.ino). Desde el paso Vaso hasta volver a la receta se graban en PSRAM **todas** las lecturas de la Dot (`TraceSample`, 12 B: ms, bruto, neto, caudal, estable; tope 6000 = 10 min) y los eventos (`TraceEvent`, 8 B: paso, tara, granos, café molido, cronómetro, vertido, toque, yield, vista; tope 160). Al pasar a Resumen se escriben en `/trz/NNNNN.bin` (LittleFS en la partición `spiffs` de 1,5 MB; la primera vez se formatea), con una cabecera (número, pour-over, fecha, receta, server, marca de demo). Se conservan las 8 últimas; el número sigue en la NVS (`trz_seq`). Escribir una traza de 3 min tarda unos 150 ms.
 
 **Descarga** con el display conectado por USB y el monitor serie cerrado:
 
@@ -232,6 +274,16 @@ Crea `trazas/traza_NNNN.csv` con `t_ms,bruto_g,neto_g,caudal_gps,estable` y, al 
 
 **La página** pone los nombres del usuario (método, tipo de método, molino y café; los guarda en `localStorage`), comprime con `CompressionStream('gzip')`, arma el enlace, marca los cafés como enviados y lo abre. Probado en Android (Chrome) con la red de casa y con la red propia.
 
+### 8.5 Gusto, bolsas y borrados
+
+[`46_extraccion.ino`](../firmware/46_extraccion.ino).
+
+- **Perfiles de gusto:** 0 V60 (filtrado), 1 espresso, 2 AeroPress (`recordProfile()`: un shot es espresso; un pour-over con `method = 1`, AeroPress). Cada perfil tiene su punto dulce (`sw_ey_f`/`sw_tds_f`, `_e`, `_a`) y su molienda de referencia por bolsa.
+- **Dos redes 6-8-2** (`taste::Model`, ESP-DSP): `tasteModel` para el filtrado y el espresso (NVS `tmdot_nn`, clave `w`) y `tasteModelAero` para la AeroPress (clave `wa`). Al aprender una valoración, cada red repasa solo los cafés de su grupo. Sin pesos guardados, se preentrena con la regla.
+- **Reiniciar gusto** (`resetTasteLearning()`): redes desde cero, puntos dulces a la zona SCA y, en `rp` / `rs`, el último id de pour-over y de shot: las valoraciones hasta ahí siguen en el historial pero no cuentan para aprender (`ratingCounts()`). La orden serie `#` solo reinicia las redes.
+- **Bolsas:** `currentBagId` (1-99, NVS `bag`) lo elige el usuario. Un número se puede reutilizar con granos distintos: *Café nuevo en #N* sube la tanda de ese número (`bag_gen`, 100 bytes) y cada registro guarda `bagId = número + 100 × tanda` (`currentBagKey()`). La molienda de referencia solo sale de la misma tanda; en pantalla y al exportar se muestra `bagId % 100`.
+- **Borrar historial** (`clearPourHistory()` / `clearShotHistory()`): quita los registros del anillo y sus `BrewExtra` (molienda, TDS, sabor). Los ids no vuelven a empezar (las trazas y los umbrales `rp`/`rs`/`ret_from` se refieren a ellos) y las trazas de USB se conservan.
+
 ---
 
 ## 9. Estructura del código
@@ -244,26 +296,27 @@ Todo el firmware está en [`firmware/`](../firmware/); la carpeta y la pestaña 
 | `10_encoder.ino` | Encoder por PCNT |
 | `20_oled.ino` | Driver de la OLED: dibujo, fuente 5×7 y volcado por páginas |
 | `25_led.ino` | LED RGB de estado |
-| `30_storage.ino` | NVS (báscula vinculada, dosis, anillo de pour-overs) y PSRAM |
+| `30_storage.ino` | NVS (básculas vinculadas, dosis, anillo de pour-overs), PSRAM, borrar el historial y báscula simulada (`=`, `+`, `*`) |
 | `40_brew.ino` | Caudal, ciclo del shot y muestreo del pour-over a 2 Hz |
-| `41_guia.ino` | Pour-over guiado: pasos con el encoder, tara en dos capas, arranque con el primer chorro, yield |
-| `47_trazas.ino` | Trazas a 10 Hz: PSRAM, LittleFS y volcado CSV por serie |
-| `46_extraccion.ino` | TDS, bebida, EY, molino, bolsa, sabor y red del gusto |
+| `41_guia.ino` | Pour-over guiado: pasos con el encoder, tara en capas, arranque con el primer chorro, yield |
 | `45_espresso.ino` | Modo espresso: receta, ciclo del shot (preinfusión, corte, goteo), historial de shots en la NVS y demo `e` |
-| `50_ble_scale.ino` | Bluetooth: tramas, tara, cola de muestras, vinculación, escaneo y conexión no bloqueante |
+| `46_extraccion.ino` | TDS, bebida, EY, molino, bolsas, sabor, perfiles y redes del gusto |
+| `47_trazas.ino` | Trazas a 10 Hz: PSRAM, LittleFS y volcado CSV por serie |
+| `48_guia_espresso.ino` | Espresso y AeroPress guiados: pasos, vasos recordados, retención, agua, infusión, prensado y bebida |
+| `50_ble_scale.ino` | Bluetooth: Dot y BooKoo Mini (tramas, tara, cola de muestras, vinculación, escaneo y conexión no bloqueante) |
 | `55_bookoo_bridge.ino` | Puente BooKoo: servidor GATT, anuncio, envío a la cafetera y sus comandos |
 | `77_compartir.ino` | Enviar pour-overs a Beanconqueror: WiFi, QR en la OLED, servidor web y cada café en el formato de importación |
 | `src/share_page.h` | La página que sirve el aparato para el envío (lista, nombres del usuario, gzip y enlace) |
 | `60_power.ino` | Batería, reposo (light sleep) y corte (deep sleep) |
 | `70_ota.ino` | Actualización por Bluetooth (servicio OTA y protocolo) |
-| `80_pantalla.ino` | Vistas, menú, visor e icono de batería |
-| `82_pantalla_guia.ino` | Pantallas del pour-over guiado: paso, resumen y perfil en vivo |
+| `80_pantalla.ino` | Vistas, menú, visor, TDS, barra superior de las guías e icono de batería |
+| `82_pantalla_guia.ino` | Pantallas de las guías: paso, resumen y perfil en vivo del pour-over; pasos y resúmenes del espresso y la AeroPress |
 | `85_controles.ino` | Encoder, multiclic, BOOT y órdenes por serie |
 | `90_app.ino` | `setup()` y `loop()` |
 | `src/timemore_protocol.*` | **Módulo puro**: decodificación de notificaciones y construcción de tramas Open Scale (CRC16) |
 | `src/flow_engine.*` | **Módulo puro**: motor de caudal |
 | `src/pour_segmenter.*` | **Módulo puro**: vertidos y toques de la tetera |
-| `src/bookoo_protocol.*` | **Módulo puro**: tramas BooKoo (peso, comandos de la cafetera, anuncio) |
+| `src/bookoo_protocol.*` | **Módulo puro**: tramas BooKoo, en los dos sentidos (puente: peso, comandos de la cafetera y anuncio; cliente de la Mini: lectura del peso y órdenes) |
 | `src/selftest.*` | Autotest de los módulos puros (orden `x`) |
 | `partitions.csv` | Tabla de particiones de 8 MB |
 | `../tools/oled_capture.js` | (fuera del sketch) Convierte los volcados de pantalla de la orden `s` en PNG |

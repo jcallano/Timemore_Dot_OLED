@@ -21,18 +21,21 @@ El aparato hace de intermediario: recibe el peso de la Dot por Bluetooth y se lo
 
 Además, la pantalla te dice cuánto sigue cayendo en la taza después de que la máquina pare, para afinar el peso objetivo.
 
-**Cómo se activa:** en el aparato, *Menú → Puente BooKoo: ON*. En la cafetera, *Machine Settings → Connectivity → Smart Scale → ON → Scan* y elige la báscula `BOOKOO_SC_U …`. Paso a paso en el [manual](./MANUAL.md#35-puente-con-la-wendougee).
+**Cómo se activa:** en el aparato, *Menú → Puente BooKoo: ON*. En la cafetera, *Machine Settings → Connectivity → Smart Scale → ON → Scan* y elige la báscula `BOOKOO_SC_U …`. Paso a paso en el [manual](./MANUAL.md#37-puente-con-la-wendougee).
 
 ## Qué hace
 
 - **Peso grande y claro** en todas las pantallas.
 - **Medidor de caudal para pour-over** con tres zonas: lento, la zona ideal (3,5 a 7,5 g/s) y demasiado rápido.
-- **Dos modos, como la app de Timemore: pour-over y espresso.**
-- **Pour-over guiado, paso a paso con el mando, para encontrar y repetir tu mejor café:** la receta (dosis, ratio, bloom, molienda y temperatura del agua) y todo lo que se mide quedan guardados en cada pour-over. Pasos: granos, server, V60, café molido, bloom, vertidos, drawdown y yield. Cada giro pasa al paso siguiente; tocar el montaje sin querer no cambia nada. Pesa los granos y el café molido (la dosis real y la **retención del molino**) y el server y el V60 por separado, así que mide el **yield** al quitar el V60. El cronómetro arranca con el primer chorro, la barra lleva al agua objetivo de la receta y los toques de la tetera no cuentan como vertidos. Al final, un resumen con bloom, drawdown, vertidos y yield, y el **perfil en vivo** del pour-over mientras se prepara.
-- **Espresso:** receta configurable (dosis, ratio y tiempo), **preinfusión** (tiempo hasta la primera gota), **caudal en vivo** (en g/s, en barra y en curva), barra de progreso hacia el peso objetivo y aviso para cortar a tiempo (en pantalla y con el LED), que aprende cuánto sigue cayendo tras cortar.
+- **Tres modos guiados: pour-over, espresso y AeroPress.** Se manejan igual: cada giro del mando pasa al paso siguiente y guarda lo que se pesa; tocar el montaje sin querer no cambia nada.
+- **Pour-over guiado para encontrar y repetir tu mejor café:** la receta (dosis, ratio, bloom, molienda y temperatura del agua) y todo lo que se mide quedan guardados en cada pour-over. Pasos: vaso, granos, server, V60, café molido, bloom, vertidos, drawdown y yield. Pesa los granos y el café molido (la dosis real y la **retención del molino**) y el server y el V60 por separado, así que mide el **yield** al quitar el V60. El cronómetro arranca con el primer chorro, la barra lleva al agua objetivo de la receta y los toques de la tetera no cuentan como vertidos. Al final, un resumen con bloom, drawdown, vertidos y yield, y el **perfil en vivo** del pour-over mientras se prepara.
+- **Espresso guiado:** dosificador, granos, vaso del molino, café molido, puck, taza y shot. Recuerda tus vasos y avisa si pones otro. En el shot: **preinfusión** (tiempo hasta la primera gota), **caudal en vivo** (en g/s, en barra y en curva), barra de progreso hacia el peso objetivo y aviso para cortar a tiempo (en pantalla y con el LED), que aprende cuánto sigue cayendo tras cortar.
+- **AeroPress guiada, normal o invertida:** la dosis como en el espresso, tu taza, la AeroPress, el agua con su barra, la cuenta atrás de la infusión, el prensado y la bebida medida.
+- **Timemore Dot o BooKoo Mini:** la Mini se usa igual que la Dot, una báscula cada vez. Útil cuando el server tapa la pantalla de la Mini.
 - **TDS con un refractómetro DiFluid R2**, por Bluetooth: primero el cero con el agua del café y luego la muestra, con un muestreo que espera a que la temperatura se estabilice y detecta la evaporación. Con el TDS calcula la **extracción** de cada pour-over y cada shot.
-- **Tu gusto y una red neuronal pequeña:** valoras cada café (agrio o amargo, aguado o intenso), ves dónde cae en el gráfico de control y recibes una sugerencia (molienda, ratio, bloom o temperatura). Una red neuronal de 6-8-2 neuronas, que corre en el propio ESP32-S3, aprende de tus valoraciones dónde está tu punto dulce.
-- **Historiales** de los 10 últimos pour-overs y los 10 últimos shots, con su gráfica y su ficha.
+- **Tu gusto y una red neuronal pequeña:** valoras cada café (agrio o amargo, aguado o intenso), ves dónde cae en el gráfico de control y recibes una sugerencia (molienda, ratio, bloom o temperatura). Redes neuronales de 6-8-2 neuronas, que corren en el propio ESP32-S3, aprenden de tus valoraciones dónde está tu punto dulce, con un perfil para el V60, otro para el espresso y otro para la AeroPress.
+- **Bolsas numeradas:** cada bolsa abierta recuerda la molienda que funcionó, para alternar entre varios cafés.
+- **Historiales** de los 10 últimos pour-overs (AeroPress incluidas) y los 10 últimos shots, con su gráfica y su ficha.
 - **Envía tus pour-overs a [Beanconqueror](https://beanconqueror.com/)** por WiFi: un QR en la pantalla, una página en el móvil y la app los importa con la receta, el yield, la curva de peso y el TDS en la nota.
 - **Puente para la Wendougee** (ver arriba).
 - **Funciona con batería** recargable por USB-C, se atenúa y se duerme solo para ahorrar.
@@ -42,9 +45,9 @@ Todo se explica en el **[manual de uso](./MANUAL.md)**.
 
 ## Así se ve
 
-Un V60 guiado completo, grabado de la propia pantalla del aparato y acelerado 10 veces: granos, server, V60, café molido, bloom (con un toque de la tetera que no cuenta como vertido), vertidos con el medidor de caudal y la barra hacia el agua objetivo, drawdown, yield y resumen.
+Un V60 guiado completo, grabado de la propia pantalla del aparato y acelerado 10 veces: vaso, granos, server, V60, café molido, bloom (con un toque de la tetera que no cuenta como vertido), vertidos con el medidor de caudal y la barra hacia el agua objetivo, drawdown, yield y resumen.
 
-<img src="docs/img/v60_demo.gif" width="544" alt="Animación: pour-over guiado de V60 en la pantalla: granos, server, V60, café molido, bloom, vertidos, drawdown, yield y resumen">
+<img src="docs/img/v60_demo.gif" width="544" alt="Animación: pour-over guiado de V60 en la pantalla: vaso, granos, server, V60, café molido, bloom, vertidos, drawdown, yield y resumen">
 
 *Receta de ejemplo: 15 g de café y 250 g de agua, bloom de 45 g con 30 s de espera, tres vertidos y 215 g de yield. El peso es simulado (se inyecta en el aparato en lugar del de la Dot) y los giros del mando también, pero todo lo demás es el firmware real funcionando.*
 
@@ -62,9 +65,17 @@ Capturas fijas del modo pour-over, sacadas de la memoria del aparato:
 
 | Paso Vertidos | Resumen |
 | :---: | :---: |
-| <img src="docs/img/pantallas/guia/06_vertidos.png" width="340" alt="Paso Vertidos: 108 g, caudal 3 g/s en el medidor de 3 zonas, faltan 143 g, bloom y 1 tanda"> | <img src="docs/img/pantallas/guia/11_resumen.png" width="340" alt="Resumen: 250 g de agua, 1:16.7, yield 215 g, bloom y 3 tandas, bloom 0:29, drawdown 0:40"> |
+| <img src="docs/img/pantallas/guia/06_vertidos.png" width="340" alt="Paso Vertidos: 134,6 g, caudal 2,6 g/s en el medidor de 3 zonas, faltan 118 g, bloom y 2 tandas"> | <img src="docs/img/pantallas/guia/11_resumen.png" width="340" alt="Resumen: 250 g de agua, 1:16.5, yield 215 g, bloom y 3 tandas, bloom 0:29, drawdown 0:40, dosis 15,1 g"> |
 | **Gráfica del pour-over** | **Ficha del pour-over** |
 | <img src="docs/img/pantallas/02_historial_grafica.png" width="340" alt="Gráfica: peso acumulado y caudal del bloom y los tres vertidos"> | <img src="docs/img/pantallas/03_historial_ficha.png" width="340" alt="Ficha: agua, dosis, ratio, caudal medio y máximo, vertidos"> |
+
+Espresso y AeroPress guiados:
+
+| Espresso: puck | Espresso: resumen del shot |
+| :---: | :---: |
+| <img src="docs/img/pantallas/espresso/e06_puck.png" width="340" alt="Puck: WDT, tamper y portafiltro puesto; báscula bajo el grupo; dosis 18 g y receta 18 > 36 g en 28 s"> | <img src="docs/img/pantallas/espresso/e11_resumen.png" width="340" alt="Resumen del shot: bebida 35,4 g 1:1,98, dosis 17,9 g, preinfusión 7,7 s, objetivo 36 g en 28 s, goteo -0,1 g"> |
+| **AeroPress: infusión** | **AeroPress: resumen** |
+| <img src="docs/img/pantallas/aeropress/a09_infusion.png" width="340" alt="Infusión: faltan 3:17, agua 210 g 1:15"> | <img src="docs/img/pantallas/aeropress/a12_resumen.png" width="340" alt="Resumen de la AeroPress: agua 210 g 1:15 91 °C, bebida 185 g, infusión 0:58, prensado 0:12, dosis 14 g"> |
 
 ## La caja
 
@@ -86,7 +97,7 @@ Una caja en cuña para imprimir en 3D, con el panel inclinado: el mando a la izq
 | Interruptor | Palanca MTS-103 |
 | Caja | Impresa en 3D (PETG recomendado) |
 
-Y, claro, una **Timemore Black Mirror Dot**.
+Y, claro, una **Timemore Black Mirror Dot** (o una **BooKoo Mini**).
 
 ## Cómo hacerlo
 
@@ -101,11 +112,11 @@ Y, claro, una **Timemore Black Mirror Dot**.
    | Librería NimBLE-Arduino (h2zero) | 2.5.2 |
 
    NimBLE-Arduino es la única librería que hay que instalar. Los ajustes de la placa están en la [documentación técnica](./docs/TECNICO.md#2-compilación).
-4. **Enciéndelo con la Dot encendida.** La encuentra y se vincula solo.
+4. **Enciéndelo con la báscula encendida.** La encuentra y se vincula solo.
 
 ## Documentación
 
-- **[Manual de uso](./MANUAL.md):** controles, pantallas, preparación de pour-over, historial, puente con la Wendougee y solución de problemas.
+- **[Manual de uso](./MANUAL.md):** controles, pantallas, preparación de pour-over, espresso y AeroPress, TDS y tu gusto, historial, puente con la Wendougee y solución de problemas.
 - **[Documentación técnica](./docs/TECNICO.md):** conexiones, compilación, cómo funciona por dentro y estructura del código.
 
 ## In English
@@ -115,12 +126,13 @@ Y, claro, una **Timemore Black Mirror Dot**.
 It started as a bridge. Wendougee Lita, Lita BA and Data-S espresso machines (E-Bar, GeeFlow) only accept BooKoo smart scales, so this device connects to the Dot over Bluetooth and presents itself to the machine as a **BooKoo Themis Ultra**: the machine reads the Dot's weight in real time, tares, runs its timer and stops the shot at the target weight. The ESP32-S3 (two cores, 8 MB of PSRAM, Bluetooth LE and WiFi) and the Arduino IDE left a lot of room, and the project grew from there:
 
 - **Display and knob:** large weight, flow rate, ratio and timer on a 2.42" OLED, one rotary knob, battery powered. The link to the Dot runs at a 15 ms interval and never builds up lag.
-- **Guided pour-over, built as a profiler to find and repeat your best cup:** the recipe (dose, ratio, bloom, grind setting, water temperature) and everything measured are saved with each brew. Turn the knob to move through beans, server, dripper, ground coffee, bloom, pours, drawdown and yield. Weighing the beans and the ground coffee gives the real dose and the grinder retention. A two-layer tare measures the real beverage yield, a 3-zone flow gauge keeps the pour in range, kettle taps are not counted as pours, and the brew profile draws itself live. Each brew is also recorded at 10 Hz for analysis.
-- **Espresso:** configurable recipe (dose, ratio, target time), pre-infusion time, live flow rate (value, bar and curve), a progress bar and a "cut now" alert that learns how much keeps dripping after the cut.
+- **Guided pour-over, built as a profiler to find and repeat your best cup:** the recipe (dose, ratio, bloom, grind setting, water temperature) and everything measured are saved with each brew. Turn the knob to move through cup, beans, server, dripper, ground coffee, bloom, pours, drawdown and yield. Weighing the beans and the ground coffee gives the real dose and the grinder retention. A two-layer tare measures the real beverage yield, a 3-zone flow gauge keeps the pour in range, kettle taps are not counted as pours, and the brew profile draws itself live. Each brew is also recorded at 10 Hz for analysis.
+- **Guided espresso and AeroPress** with the same controls: dosing cup, beans, grinder cup, ground coffee, then puck, cup and shot, or your mug, the AeroPress (upright or inverted), water, steep countdown, press and measured beverage. It remembers your vessels and warns about the wrong one. In the shot: pre-infusion time, live flow rate (value, bar and curve), a progress bar and a "cut now" alert that learns how much keeps dripping after the cut.
+- **Timemore Dot or BooKoo Mini:** one scale at a time; the Mini works like the Dot (handy when a large server hides its display).
 - **TDS with a DiFluid R2 refractometer:** zero with your brewing water, then the sample, with sampling that waits for the temperature to settle and detects evaporation. Extraction yield for every pour-over and shot.
-- **Taste and a small neural network:** rate each cup (sour to bitter, weak to strong), see it on a control chart and get a suggestion (grind, ratio, bloom or temperature). A 6-8-2 neural network running on the ESP32-S3 learns from your ratings where your sweet spot is.
+- **Taste and small neural networks:** rate each cup (sour to bitter, weak to strong), see it on a control chart and get a suggestion (grind, ratio, bloom or temperature). 6-8-2 neural networks running on the ESP32-S3 learn from your ratings where your sweet spot is, with separate profiles for V60, espresso and AeroPress. Numbered bags remember the grind setting that worked.
 - **Beanconqueror export:** send finished pour-overs to [Beanconqueror](https://beanconqueror.com/) over WiFi. Scan the QR code on the display, pick the brews on your phone and the app imports dose, water, yield, times, grind and the weight curve.
-- **History** of the last 10 pour-overs and 10 shots, with graph and details.
+- **History** of the last 10 pour-overs (AeroPress included) and 10 shots, with graph and details.
 - **Firmware updates and WiFi settings from the browser** over Web Bluetooth, no cables.
 - **3D-printable case**, Arduino firmware and full documentation.
 
