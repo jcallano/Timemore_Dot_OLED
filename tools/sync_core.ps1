@@ -33,7 +33,7 @@ foreach ($f in $files) {
   if (-not (Test-Path $target)) { $changes += "nuevo     $($f.Name)"; continue }
   if ((Get-FileHash $f.FullName).Hash -ne (Get-FileHash $target).Hash) { $changes += "cambia    $($f.Name)" }
 }
-foreach ($t in Get-ChildItem $dst -File | Where-Object { $_.Extension -in '.h', '.cpp' }) {
+foreach ($t in Get-ChildItem $dst -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.h', '.cpp' }) {
   if (-not (Test-Path (Join-Path $src $t.Name))) { $changes += "sobra     $($t.Name) (no está en el núcleo)" }
 }
 
@@ -43,7 +43,7 @@ if ($Check) { return }
 
 New-Item -ItemType Directory -Force $dst | Out-Null
 foreach ($f in $files) { Copy-Item $f.FullName (Join-Path $dst $f.Name) -Force }
-foreach ($t in Get-ChildItem $dst -File | Where-Object { $_.Extension -in '.h', '.cpp' }) {
+foreach ($t in Get-ChildItem $dst -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.h', '.cpp' }) {
   if (-not (Test-Path (Join-Path $src $t.Name))) { Remove-Item $t.FullName -Confirm:$false }
 }
 @"

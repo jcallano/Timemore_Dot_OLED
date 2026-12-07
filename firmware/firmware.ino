@@ -73,6 +73,8 @@
 #include "src/core/pour_segmenter.h"
 #include "src/core/esp_guide.h"
 #include "src/core/pour_guide.h"
+#include "src/core/power.h"
+#include "src/core/temperature.h"
 
 // Idioma de la pantalla (Menú -> Language). Los mensajes del monitor serie siguen en español.
 bool uiEnglish = true;
@@ -400,7 +402,6 @@ volatile uint32_t connParamReqCount      = 0;     // Peticiones de parámetros d
 volatile uint16_t lastConnReqMin         = 0;
 volatile uint16_t lastConnReqMax         = 0;
 volatile uint16_t lastConnReqLat         = 0;
-uint8_t lowBattReadings                  = 0;     // Lecturas seguidas por debajo de BATT_CUTOFF_VOLTS
 float prevActivityWeightGrams            = 0.0f;
 volatile unsigned long lastBleWeightRxMs = 0;
 

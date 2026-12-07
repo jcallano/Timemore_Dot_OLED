@@ -14,6 +14,8 @@
 #include "pour_segmenter.h"
 #include "esp_guide.h"
 #include "pour_guide.h"
+#include "power.h"
+#include "temperature.h"
 
 namespace {
 
@@ -815,6 +817,89 @@ void testPourGuide() {
   check(s.step == GuideStep::Ready && h.tare == 0.0f && s.beansG == 0.0f, "Pour-over: vuelta a la receta, tara de antes");
 }
 
+// ---------------------------------------------------------------------------
+// Batería y temperatura
+// ---------------------------------------------------------------------------
+void testPower() {
+  g_print("[TEST] Bateria y reposo (core/power)");
+  using core::Battery;
+  check(Battery::voltsToPercent(4.20f) == 100 && Battery::voltsToPercent(3.80f) == 50 &&
+        Battery::voltsToPercent(3.20f) == 0, "Bateria: 4,20 V = 100 %, 3,80 V = 50 %, 3,20 V = 0 %");
+  check(Battery::voltsToPercent(3.70f) == 29 || Battery::voltsToPercent(3.70f) == 30, "Bateria: 3,70 V ~ 30 %",
+        "%.0f %%", Battery::voltsToPercent(3.70f));
+  Battery b;
+  b.feed(3.90f, false);
+  check(near(b.volts(), 3.90f, 0.001f) && !b.charging(), "Bateria: la primera lectura se toma tal cual");
+  b.feed(3.50f, false);
+  check(near(b.volts(), 3.80f, 0.001f), "Bateria: filtro 0,25 / 0,75", "%.3f V", b.volts());
+  for (int k = 0; k < 20; k++) b.feed(4.22f, false);   // el filtro tarda en pasar de 4,21 V
+  check(b.charging(), "Bateria: por encima de 4,21 V solo se llega cargando");
+  Battery low;
+  low.feed(3.10f, false);
+  check(!low.cutoffDue() && low.belowCutoff(), "Bateria: una lectura baja aun no apaga");
+  low.feed(3.10f, false);
+  check(low.cutoffDue(), "Bateria: dos lecturas bajas seguidas -> corte");
+  low.feed(3.10f, true);
+  check(!low.cutoffDue() && !low.belowCutoff(), "Bateria: cargando no se corta");
+  using core::SleepPolicy;
+  check(SleepPolicy::maySleep(700000, 600000, false, false, false) &&
+        !SleepPolicy::maySleep(700000, 600000, false, false, true) &&
+        !SleepPolicy::maySleep(700000, 600000, false, true, false) &&
+        !SleepPolicy::maySleep(700000, 600000, true, false, false) &&
+        !SleepPolicy::maySleep(500000, 600000, false, false, false),
+        "Reposo: no con la cafetera, ni con ordenador, ni cargando, ni antes de tiempo");
+  check(SleepPolicy::busy(true, 0.0f) && SleepPolicy::busy(false, 0.5f) && !SleepPolicy::busy(false, 0.05f),
+        "Reposo: el cronometro o el agua cayendo cuentan como actividad");
+}
+
+void testTemperature() {
+  g_print("[TEST] Temperatura PT100 (core/temperature)");
+  using core::TempTracker;
+  using core::ProbeStatus;
+  check(near(TempTracker::pt100ToCelsius(100.0f), 0.0f, 0.02f) &&
+        near(TempTracker::pt100ToCelsius(138.506f), 100.0f, 0.05f) &&
+        near(TempTracker::pt100ToCelsius(134.707f), 90.0f, 0.05f),
+        "PT100: 100 ohm = 0 C, 134,71 = 90 C, 138,51 = 100 C", "90 C -> %.2f", TempTracker::pt100ToCelsius(134.707f));
+  check(near(TempTracker::pt100ToCelsius(96.09f), -10.0f, 0.2f), "PT100: 96,09 ohm = -10 C", "%.2f C",
+        TempTracker::pt100ToCelsius(96.09f));
+  check(near(TempTracker::max31865Ohms(7620, 430.0f), 100.0f, 0.02f), "MAX31865: codigo 7620 con 430 ohm = 100 ohm");
+
+  TempTracker tt;
+  check(tt.status(500) == ProbeStatus::None, "Temperatura: sin datos");
+  tt.feed(1000, 93.0f, true);
+  check(tt.valid(1100) && near(tt.celsius(), 93.0f, 0.01f), "Temperatura: primera lectura 93 C");
+  tt.feed(1100, 120.0f, true);
+  check(near(tt.celsius(), 93.0f, 0.01f), "Temperatura: un pico suelto no cuenta");
+  tt.feed(1200, 93.2f, true);
+  check(near(tt.celsius(), 93.06f, 0.01f), "Temperatura: filtro 0,3 / 0,7", "%.2f C", tt.celsius());
+  tt.feed(1300, 50.0f, true);
+  tt.feed(1400, 50.2f, true);
+  check(near(tt.celsius(), 50.2f, 0.01f), "Temperatura: un salto que se repite es de verdad");
+  tt.feed(1500, 0.0f, false);
+  check(tt.status(1600) == ProbeStatus::Fault, "Temperatura: fallo de la sonda");
+  tt.feed(1700, 250.0f, true);
+  check(tt.status(1800) == ProbeStatus::OutOfRange, "Temperatura: fuera de rango (sonda abierta o en corto)");
+  tt.feed(1900, 50.0f, true);
+  check(tt.status(6000) == ProbeStatus::Stale, "Temperatura: sin lecturas en 3 s -> vieja");
+
+  TempTracker br;
+  TempTracker::Config c;
+  c.filterNew = 1.0f;
+  br.setConfig(c);
+  br.feed(100, 95.0f, true);   // antes de empezar: no cuenta
+  br.beginBrew();
+  br.feed(200, 92.0f, true);
+  br.feed(300, 93.0f, true);
+  br.feed(400, 94.0f, true);
+  br.endBrew();
+  br.feed(500, 80.0f, true);   // después: tampoco
+  const core::TempStats& st = br.stats();
+  check(st.n == 3 && near(st.startC, 92.0f, 0.01f) && near(st.minC, 92.0f, 0.01f) && near(st.maxC, 94.0f, 0.01f) &&
+        near(st.meanC, 93.0f, 0.01f), "Temperatura: estadisticas de la preparacion (92/94, media 93)");
+  check(TempTracker::rangeCheck(88.0f, 93.0f, 2.0f) == -1 && TempTracker::rangeCheck(93.5f, 93.0f, 2.0f) == 0 &&
+        TempTracker::rangeCheck(96.0f, 93.0f, 2.0f) == 1, "Temperatura: fria / en rango / caliente");
+}
+
 }  // namespace
 
 int runSelfTests(void (*print)(const char* line)) {
@@ -831,6 +916,8 @@ int runSelfTests(void (*print)(const char* line)) {
   testTasteModel();
   testEspGuide();
   testPourGuide();
+  testPower();
+  testTemperature();
   char line[80];
   snprintf(line, sizeof(line), "[TEST] Resultado: %d OK, %d FALLOS", g_pass, g_fail);
   g_print(line);

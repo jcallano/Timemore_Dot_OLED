@@ -8,15 +8,12 @@
 // ============================================================================
 // GESTIÓN DE BATERÍA HW-107 (TP4056 + DW01A) Y AHORRO DE ENERGÍA (DEEP SLEEP)
 // ============================================================================
-uint8_t lipoVoltsToPercent(float v) {
-  if (v >= 4.18f) return 100;
-  if (v <= 3.25f) return 0;
-  // Curva de descarga típica por tramos para celda Li-Ion / LiPo 1S (3.7V nominal)
-  if (v >= 4.00f) return static_cast<uint8_t>(80.0f + (v - 4.00f) * (20.0f / 0.18f));
-  if (v >= 3.80f) return static_cast<uint8_t>(50.0f + (v - 3.80f) * (30.0f / 0.20f));
-  if (v >= 3.65f) return static_cast<uint8_t>(20.0f + (v - 3.65f) * (30.0f / 0.15f));
-  return static_cast<uint8_t>((v - 3.25f) * (20.0f / 0.40f));
-}
+// La batería y la política de reposo están en el núcleo común (src/core/power.*): aquí se mide el divisor
+// (GPIO 4) y el pin CHRG del TP4056, y se duerme o se apaga.
+static core::Battery localBattery;
+
+// Curva de descarga de la celda Li-ion 1S (la del núcleo)
+uint8_t lipoVoltsToPercent(float v) { return core::Battery::voltsToPercent(v); }
 
 uint8_t getActiveOledContrast() {
   if (oledBrightnessLevel == 0) return 0x15; // Bajo
@@ -97,7 +94,7 @@ void enterDeepSleepMode(const char* reasonMsg) {
 
     if (slept == ESP_OK && cause == ESP_SLEEP_WAKEUP_TIMER) {
       // Despertar programado: solo vigilar la batería y volver a dormir
-      if (readLocalBatteryNow() && localBattVolts < BATT_CUTOFF_VOLTS && !localBattCharging) {
+      if (readLocalBatteryNow() && localBattery.belowCutoff()) {
         enterBatteryCutoff();
       }
       continue;
@@ -167,14 +164,14 @@ bool readLocalBatteryNow() {
   float adcMv = static_cast<float>(sumMv) / 4.0f;
   if (adcMv < 1500.0f || adcMv > 2500.0f) return false;
   float measuredV = (adcMv / 1000.0f) * BATT_DIVIDER_RATIO;
-  if (!localBattHasReading) {
-    localBattVolts      = measuredV;
-    localBattHasReading = true;
-  } else {
-    localBattVolts = (0.25f * measuredV) + (0.75f * localBattVolts);
-  }
-  localBattPct      = lipoVoltsToPercent(localBattVolts);
-  localBattCharging = (digitalRead(PIN_TP4056_CHRG) == LOW) || (localBattVolts >= 4.21f);
+  core::Battery::Config cfg = localBattery.config();
+  cfg.cutoffV = BATT_CUTOFF_VOLTS;
+  localBattery.setConfig(cfg);
+  localBattery.feed(measuredV, digitalRead(PIN_TP4056_CHRG) == LOW);   // filtro, %, carga y corte
+  localBattHasReading = localBattery.hasReading();
+  localBattVolts      = localBattery.volts();
+  localBattPct        = localBattery.percent();
+  localBattCharging   = localBattery.charging();
   return true;
 }
 
@@ -252,13 +249,7 @@ void updateBatteryAndPowerManagement() {
     // Corte por batería baja: 2 lecturas seguidas (~5-10 s) por debajo de BATT_CUTOFF_VOLTS sin cargar.
     // Protege la 18650: antes se descargaba hasta los 2.4 V del DW01A.
     if (readLocalBatteryNow()) {
-      if (localBattVolts < BATT_CUTOFF_VOLTS && !localBattCharging) {
-        if (++lowBattReadings >= 2) {
-          enterBatteryCutoff();
-        }
-      } else {
-        lowBattReadings = 0;
-      }
+      if (localBattery.cutoffDue()) enterBatteryCutoff();   // núcleo: 2 lecturas seguidas bajo el corte
       uiNeedsImmediateRedraw = true;
     }
   }
@@ -274,7 +265,7 @@ void updateBatteryAndPowerManagement() {
   unsigned long lastAct    = lastActivityMs;
   unsigned long inactiveMs = (now >= lastAct) ? (now - lastAct) : 0UL;
 
-  if (timerRunning || fabsf(currentFlowRateGps) >= 0.10f) {
+  if (core::SleepPolicy::busy(timerRunning, currentFlowRateGps)) {
     return;
   }
 
@@ -290,8 +281,8 @@ void updateBatteryAndPowerManagement() {
   //  ni conectado a un ordenador por USB: el reposo apaga el USB y no se podría cargar firmware ni ver el
   //  monitor serie. isPlugged() detecta las tramas SOF del host, pero si el PC suspende el puerto USB
   //  dejan de llegar: por eso tampoco duerme mientras está cargando / con alimentación externa)
-  if (inactiveMs >= AUTO_SLEEP_TIMEOUT_MS && !bookooMachineConnected &&
-      !HWCDC::isPlugged() && !localBattCharging) {
+  if (core::SleepPolicy::maySleep(static_cast<uint32_t>(inactiveMs), AUTO_SLEEP_TIMEOUT_MS, bookooMachineConnected,
+                                  HWCDC::isPlugged(), localBattCharging)) {
     enterDeepSleepMode(TR("MODO REPOSO", "SLEEP MODE"));
   }
 }
