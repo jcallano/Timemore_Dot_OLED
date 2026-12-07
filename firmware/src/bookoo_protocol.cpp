@@ -63,6 +63,33 @@ Command parseCommand(const uint8_t* data, size_t len) {
   return c;
 }
 
+WeightFrame parseWeightFrame(const uint8_t* d, size_t len) {
+  WeightFrame f;
+  if (d == nullptr || len < WEIGHT_FRAME_LEN || d[0] != 0x03 || d[1] != 0x0B) return f;
+  f.valid   = true;
+  f.xorOk   = (xorSum(d, 19) == d[19]);
+  f.timerMs = (static_cast<uint32_t>(d[2]) << 16) | (static_cast<uint32_t>(d[3]) << 8) | d[4];
+  const uint32_t cg = (static_cast<uint32_t>(d[7]) << 16) | (static_cast<uint32_t>(d[8]) << 8) | d[9];
+  const uint16_t cf = static_cast<uint16_t>((d[11] << 8) | d[12]);
+  f.grams        = (d[6] == 0x2D ? -1.0f : 1.0f) * static_cast<float>(cg) / 100.0f;
+  f.flowGps      = (d[10] == 0x2D ? -1.0f : 1.0f) * static_cast<float>(cf) / 100.0f;
+  f.batteryPct   = d[13];
+  f.standbyMin10 = static_cast<uint16_t>((d[14] << 8) | d[15]);
+  f.beepLevel    = d[16];
+  f.smoothing    = d[17];
+  return f;
+}
+
+size_t buildCommand(uint8_t* out, uint8_t cmd, uint8_t d1, uint8_t d2) {
+  out[0] = 0x03;
+  out[1] = 0x0A;
+  out[2] = cmd;
+  out[3] = d1;
+  out[4] = d2;
+  out[5] = xorSum(out, 5);
+  return 6;
+}
+
 void formatAdvName(char* out, size_t cap, const uint8_t mac[6]) {
   snprintf(out, cap, "BOOKOO_SC_U %02X%02X%02X", mac[3], mac[4], mac[5]);
 }

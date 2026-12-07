@@ -15,6 +15,8 @@ struct ParseResult {
   uint8_t batteryPct      = 0;
   uint8_t batteryBars     = 0;
   bool batteryBarsValid   = false;  // solo las tramas Open Scale 0x05 traen barras
+  uint8_t batteryRaw[6]   = {0};    // payload crudo de la última trama 0x05 (diagnóstico)
+  uint8_t batteryRawLen   = 0;
   bool hasNativeFlow      = false;  // caudal calculado por la propia báscula (Open Scale)
   float nativeFlowGps     = 0.0f;
   bool sawOpenScaleFrame  = false;  // había al menos una trama A5 5A válida (prueba de Timemore)

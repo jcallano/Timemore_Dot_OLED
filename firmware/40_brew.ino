@@ -8,6 +8,8 @@
 // ============================================================================
 // CÁLCULO DE FLOW RATE (g/s) Y MUESTREO EN PSRAM
 // ============================================================================
+void serviceEspGuide(unsigned long now);
+
 void updateFlowAndAutoTimer() {
   unsigned long nowMs   = millis();
   unsigned long lastRx  = lastBleWeightRxMs;
@@ -29,6 +31,7 @@ void updateFlowAndAutoTimer() {
   // Espresso (45_espresso.ino): en modo espresso, o con un shot de la cafetera en curso, manda el ciclo
   // del shot; el auto-timer, el auto-stop y el muestreo del pour-over no actúan.
   serviceEspressoShot(nowMs);
+  serviceEspGuide(nowMs);   // espresso guiado (48_guia_espresso.ino): guardar los pasos de pesar
   if (brewMode == BrewMode::Espresso || shotPhase != ShotPhase::Idle) return;
 
   // Pour-over guiado (41_guia.ino): taras de los pasos, arranque del cronómetro y medida del yield.

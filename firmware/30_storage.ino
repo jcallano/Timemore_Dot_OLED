@@ -12,7 +12,16 @@ void loadSavedScaleFromNVS() {
   preferences.begin(NVS_NAMESPACE, true);
   String mac = preferences.getString(NVS_KEY_MAC, "");
   savedTimemoreAddrType = preferences.getUChar(NVS_KEY_TYPE, 0);
+  String bkMac = preferences.getString(NVS_KEY_BK_MAC, "");
+  savedBookooAddrType = preferences.getUChar(NVS_KEY_BK_TYPE, 0);
   preferences.end();
+
+  hasSavedBookoo = bkMac.length() >= 17;
+  memset(savedBookooMac, 0, sizeof(savedBookooMac));
+  if (hasSavedBookoo) {
+    strncpy(savedBookooMac, bkMac.c_str(), sizeof(savedBookooMac) - 1);
+    Serial.printf("[NVS] BooKoo Mini guardada: %s (tipo=%u)\n", savedBookooMac, savedBookooAddrType);
+  }
 
   if (mac.length() >= 17) {
     strncpy(savedTimemoreMac, mac.c_str(), sizeof(savedTimemoreMac) - 1);
@@ -29,8 +38,21 @@ void loadSavedScaleFromNVS() {
   }
 }
 
-void saveScaleToNVS(const char* mac, uint8_t addrType) {
+void saveScaleToNVS(const char* mac, uint8_t addrType, uint8_t kind) {
   if (!mac || strlen(mac) < 17) return;
+  if (kind == SCALE_KIND_BOOKOO) {
+    if (hasSavedBookoo && strcasecmp(savedBookooMac, mac) == 0 && savedBookooAddrType == addrType) return;
+    preferences.begin(NVS_NAMESPACE, false);
+    preferences.putString(NVS_KEY_BK_MAC, mac);
+    preferences.putUChar(NVS_KEY_BK_TYPE, addrType);
+    preferences.end();
+    strncpy(savedBookooMac, mac, sizeof(savedBookooMac) - 1);
+    savedBookooMac[sizeof(savedBookooMac) - 1] = '\0';
+    savedBookooAddrType = addrType;
+    hasSavedBookoo = true;
+    Serial.printf("[NVS] Nueva BooKoo Mini guardada: %s (tipo=%u)\n", savedBookooMac, savedBookooAddrType);
+    return;
+  }
   if (hasSavedMac && strcasecmp(savedTimemoreMac, mac) == 0 && savedTimemoreAddrType == addrType) {
     return;
   }
@@ -51,8 +73,10 @@ void clearScaleFromNVS() {
   preferences.end();
   memset(savedTimemoreMac, 0, sizeof(savedTimemoreMac));
   hasSavedMac = false;
-  clearRejectedMacs();   // una Dot que antes no mandó peso vuelve a ser candidata
-  Serial.println("[NVS] Memoria NVS borrada. Buscando cualquier Timemore Dot...");
+  memset(savedBookooMac, 0, sizeof(savedBookooMac));
+  hasSavedBookoo = false;
+  clearRejectedMacs();   // una báscula que antes no mandó peso vuelve a ser candidata
+  Serial.println("[NVS] Basculas olvidadas (Dot y BooKoo). Buscando...");
 
   for (int i = 0; i < 4; i++) {
     setRgbColor(0, LED_BRIGHTNESS * 2, LED_BRIGHTNESS * 2);
@@ -128,6 +152,8 @@ void initPsramAndLoadPours() {
   if (coffeeDoseGrams < DOSE_MIN_G || coffeeDoseGrams > DOSE_MAX_G) coffeeDoseGrams = 15.0f;
   nextPourSequenceId = pourPrefs.getUShort("next_id", 1);
   bookooBridgeEnabled = pourPrefs.getBool("bk_on", true);
+  scalePref           = pourPrefs.getUChar("sc_pref", SCALE_PREF_AUTO);
+  if (scalePref > SCALE_PREF_BOOKOO) scalePref = SCALE_PREF_AUTO;
   uiEnglish           = pourPrefs.getBool("lang_en", true);
   savedPoursCount    = 0;
 
@@ -201,6 +227,24 @@ void saveLanguageToNVS() {
 
 bool storePourRecord(unsigned long totalElapsedMs, bool persistToNvs);
 void recordBrewContext(bool shot, uint16_t id);                       // 46_extraccion.ino
+void clearBrewExtras(bool shot);                                      // 46_extraccion.ino
+
+// Menú -> Borrar historial (pour-over / AeroPress): fuera los registros y sus datos. Los números no
+// vuelven a empezar (las trazas y la red se refieren a ellos), y las trazas de USB se conservan.
+void clearPourHistory() {
+  Preferences p;
+  p.begin(NVS_POUR_NAMESPACE, false);
+  for (uint8_t slot = 0; slot < MAX_SAVED_POURS; slot++) {
+    char key[12];
+    snprintf(key, sizeof(key), "rec_%u", slot);
+    p.remove(key);
+  }
+  p.end();
+  if (psramSavedPours != nullptr) memset(psramSavedPours, 0, sizeof(PourOverRecord) * MAX_SAVED_POURS);
+  savedPoursCount = 0;
+  clearBrewExtras(false);
+  Serial.println("[POUR-NVS] Historial de pour-overs borrado.");
+}
 
 bool finalizeAndSaveCurrentPourOver(unsigned long totalElapsedMs) {
   return storePourRecord(totalElapsedMs, !demoLiveActive);  // la demo en vivo no se escribe en la NVS
@@ -246,7 +290,8 @@ bool storePourRecord(unsigned long totalElapsedMs, bool persistToNvs) {
   rec.pourId           = overwriteSameRecording ? activeRecordingPourId : nextPourSequenceId++;
   activeRecordingPourId = rec.pourId;
   rec.durationSec      = durSec;
-  rec.doseGrams        = brewDoseGrams();   // la medida en el pour-over guiado, o la de la receta
+  rec.doseGrams        = recordDoseOverride > 0.0f ? recordDoseOverride : brewDoseGrams();   // la medida, o la de la receta
+  rec.method           = recordMethod;
   rec.finalWeightGrams = finalW;
   rec.finalRatio       = (rec.doseGrams > 0.1f) ? (finalW / rec.doseGrams) : 0.0f;
   rec.avgFlowGps       = (durSec > 0) ? (finalW / static_cast<float>(durSec)) : 0.0f;
@@ -402,9 +447,11 @@ void injectDemoPourOver() {
 // ----------------------------------------------------------------------------
 void registerUserOrScaleActivity();   // 60_power
 
-static constexpr float DEMO_LEAD_SEC  = 17.0f;    // antes del primer vertido: granos, server, V60, café, bloom
+static constexpr float DEMO_LEAD_SEC  = 20.0f;    // antes del primer vertido: vaso, granos, server, V60, café
 static constexpr float DEMO_END_SEC   = 173.0f;   // fin de la demostración (en el resumen)
-static const float demoTurnAt[]       = {-15.0f, -8.5f, -6.5f, -5.0f, -1.5f, 30.0f, 120.0f, 160.0f, 168.0f};
+// Giros: Listo -> Vaso, Vaso -> Granos, Granos -> Server, Server -> V60, V60 -> Café, Café -> Bloom (cada giro
+// guarda lo que hay en la báscula), fin del bloom, fin de los vertidos, fin del drawdown, resumen
+static const float demoTurnAt[]       = {-19.0f, -16.5f, -14.0f, -11.0f, -8.5f, -5.5f, 30.0f, 120.0f, 160.0f, 168.0f};
 static uint8_t demoTurnIdx            = 0;
 static unsigned long demoStartMs      = 0;
 static unsigned long demoLastSampleMs = 0;
@@ -418,15 +465,15 @@ static bool demoV60Running            = false;
 // Peso bruto de la Dot en el segundo t desde el primer vertido
 static float demoGrossAt(float t) {
   float g = demoBaseGross;
-  if (t >= -16.0f && t < -10.5f) {                   // vaso dosificador y granos (luego, a moler)
+  if (t >= -18.0f && t < -13.5f) {                   // vaso dosificador y granos (luego, a moler)
     g += 50.0f;
-    if (t >= -13.5f) g += 15.3f;
+    if (t >= -15.5f) g += 15.3f;
     return roundf(g * 10.0f) / 10.0f;
   }
-  if (t >= -9.5f) g += 300.0f;                       // server
+  if (t >= -12.5f) g += 300.0f;                      // server
   if (t >= 163.0f) return g + 215.0f;                // V60 fuera: el server con la bebida
-  if (t >= -7.5f) g += 125.0f;                       // V60 con el filtro enjuagado
-  if (t >= -4.0f) g += 15.1f;                        // café molido
+  if (t >= -10.0f) g += 125.0f;                      // V60 con el filtro enjuagado
+  if (t >= -7.0f) g += 15.1f;                        // café molido
   g += demoPourWeightAt(t);
   if (t >= 20.0f && t < 20.3f) g += 12.0f;           // toque de la tetera durante la espera del bloom
   return roundf(g * 10.0f) / 10.0f;
@@ -457,7 +504,66 @@ void startDemoLivePour() {
   Serial.println("[DEMO] V60 guiado: granos 15.3 g, server, V60, cafe 15.1 g, bloom de 45 g (30 s), 3 vertidos hasta 250 g, yield 215 g.");
 }
 
+// ----------------------------------------------------------------------------
+// BÁSCULA SIMULADA A MANO (órdenes serie '=' y '+'), para probar la interfaz como lo haría una persona,
+// con sus errores: '=<g>' pone un peso bruto en la báscula (como poner o quitar algo), '+<g>' vierte esos
+// gramos a 4 g/s, '=-1' vuelve a la Dot. Con ruido de +-0,1 g, como la Dot real. Mientras dura se ignora
+// la Dot y los cafés se guardan solo en RAM (como la demo).
+// ----------------------------------------------------------------------------
+static bool simManualOn      = false;
+static float simGross        = 0.0f;   // peso actual
+static float simTarget       = 0.0f;   // hacia donde va (vertido)
+static unsigned long simLastMs = 0;
+static float SIM_POUR_GPS = 4.0f;        // caudal del vertido simulado (*<g/s>)
+
+void simManualSet(float grams) {
+  if (grams < 0.0f) {
+    if (simManualOn) {
+      simManualOn    = false;
+      demoLiveActive = false;
+      Serial.println("[SIM] Bascula simulada apagada: vuelve la Dot.");
+    }
+    return;
+  }
+  if (!simManualOn) {
+    simManualOn    = true;
+    demoLiveActive = true;
+    if (weightQueue != nullptr) xQueueReset(weightQueue);
+    simLastMs = 0;
+    Serial.println("[SIM] Bascula simulada encendida (=<g> peso, +<g> vertido, =-1 salir).");
+  }
+  simGross = simTarget = grams;
+  Serial.printf("[SIM] Peso: %.1f g\n", grams);
+}
+
+void simManualRate(float gps) {
+  if (gps > 0.05f && gps <= 50.0f) SIM_POUR_GPS = gps;
+  Serial.printf("[SIM] Caudal del vertido: %.1f g/s.\n", SIM_POUR_GPS);
+}
+
+void simManualPour(float grams) {
+  if (!simManualOn) simManualSet(rawWeightGrams);
+  simTarget = simGross + grams;
+  Serial.printf("[SIM] Vertido de %.1f g (hasta %.1f g).\n", grams, simTarget);
+}
+
+static void serviceSimManual() {
+  if (!simManualOn) return;
+  const unsigned long now = millis();
+  if (simLastMs != 0 && (now - simLastMs) < 100UL) return;
+  const float dt = simLastMs == 0 ? 0.1f : (now - simLastMs) / 1000.0f;
+  simLastMs = now;
+  if (simGross < simTarget) simGross = fminf(simTarget, simGross + SIM_POUR_GPS * dt);
+  else if (simGross > simTarget) simGross = simTarget;
+  WeightSample s;
+  s.ms     = now;
+  s.grams  = roundf((simGross + (static_cast<float>(random(-1, 2)) * 0.1f)) * 10.0f) / 10.0f;
+  s.stable = true;
+  if (weightQueue != nullptr) xQueueSend(weightQueue, &s, 0);
+}
+
 void serviceDemoLivePour() {
+  serviceSimManual();
   if (!demoV60Running) return;
   unsigned long now = millis();
   if (demoLastSampleMs != 0 && (now - demoLastSampleMs) < 100UL) return;

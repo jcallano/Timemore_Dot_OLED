@@ -9,11 +9,25 @@
 // LECTURA DEL ENCODER ROTATORIO (GPIO 10/11/12), BOTÓN BOOT (GPIO 0) Y SERIE
 // ============================================================================
 // Controles por clics del botón (Encoder SW GPIO 12 y Botón BOOT GPIO 0), en el pesaje:
-// - Girar:    pour-over -> siguiente / anterior paso (41_guia.ino); espresso -> cambiar de vista
-// - 1 Click:  pour-over -> cambiar de vista; espresso -> empezar / cortar el shot
+// - Girar:    pour-over -> siguiente / anterior paso (en los pasos de pesar, girar guarda el peso);
+//             espresso -> cambiar de vista
+// - 1 Click:  pour-over -> en Listo edita la receta; en los pasos de pesar, TARA. Espresso -> shot
 // - 2 Clicks: TARA (pour-over: la del paso actual, sin perder el server)
+// - Pulsación larga (0,6 s): cambiar de vista
 // - 3 Clicks: Abrir / Cerrar el Menú de Configuración
 void tareAndResetStopwatch() {
+  // Con el shot en marcha, 2 clics CORTAN (no cancelan): un doble clic al querer cortar no tira el shot
+  if (shotPhase == ShotPhase::Running) {
+    espressoClick();
+    Serial.println("[BOTON] 2-Clicks con el shot en marcha: corte.");
+    return;
+  }
+  if (shotPhase == ShotPhase::Settling) return;   // midiendo el goteo: se guarda solo en 3 s
+  if (espgActive()) {
+    pourSavedBannerUntilMs = 0;
+    espgDoubleClick();
+    return;
+  }
   if (brewMode == BrewMode::PourOver && shotPhase == ShotPhase::Idle) {
     pourSavedBannerUntilMs = 0;
     if (guideRecipeEditing()) guideRecipeDone();   // 2 clics editando la receta: guardar y salir
@@ -74,7 +88,12 @@ static void openChart(bool shot, uint16_t id, bool fromViewer) {
   uiState         = UiState::Chart;
 }
 
-static void openTdsScreen() {
+// fromGuide: se llega girando desde el resumen de una guía. Ahí el giro es "seguir": salta el cero y,
+// en la muestra, sale (no recorre el historial, que era lo que hacía y dejaba al usuario perdido).
+static unsigned long tdsStepMs = 0;
+static void openTdsScreen(bool fromGuide = false) {
+  tdsFromGuide = fromGuide;
+  tdsStepMs    = millis();
   r2ZeroStep = true;   // primero el cero con el agua del café (girar lo salta)
   r2TargetId = 0;
   tdsSelectRecord(0);
@@ -85,7 +104,11 @@ static void openTdsScreen() {
 // Al salir de la edición de un valor del menú, guardarlo en la NVS
 static void commitMenuEdit() {
   if (uiState != UiState::MenuEdit) return;
-  if (menuEditItem == MI_GRIND) { saveGrindSettings(); return; }
+  if (menuEditItem == MI_GRIND || menuEditItem == MI_BAG) {   // la bolsa va con la molienda
+    saveGrindSettings();
+    if (menuEditItem == MI_BAG) Serial.printf("[EXTRACCION] Bolsa en uso: #%u\n", currentBagId);
+    return;
+  }
   saveEspressoSettings();
 }
 
@@ -99,6 +122,7 @@ void executeButtonMultiClickAction(uint8_t clicks) {
   // 3 CLICKS: Abrir / Cerrar Menú (o salir del visor del historial)
   if (clicks >= 3) {
     guideRecipeDone();   // si se estaba editando la receta del pour-over, se guarda
+    espgRecipeDone();    // ... o la del espresso
     if (uiState == UiState::PourViewer || uiState == UiState::TdsMeasure) {
       r2CancelMeasure();
       uiState = UiState::Main;
@@ -189,10 +213,28 @@ void executeButtonMultiClickAction(uint8_t clicks) {
       const uint8_t n = buildMenuItems(ids);
       if (menuSelectedIndex >= n) menuSelectedIndex = 0;
       const uint8_t item = ids[menuSelectedIndex];
+      const bool confirmed = menuConfirmArmed(item);
+      menuConfirmItem = 0xFF;   // cualquier clic cierra la confirmación pendiente
       switch (item) {
+        case MI_CLEAR_HIST:    // 1er clic: "SEGURO?"; 2º clic: borra el historial del modo actual
+        case MI_RESET_TASTE:   // ... o reinicia lo aprendido del gusto
+        case MI_NEW_BEANS:     // ... o la bolsa con ese número pasa a ser otro café
+        case MI_CLEAR_RET:     // ... o la retención media del molino vuelve a empezar
+          if (!confirmed) {
+            menuConfirmItem    = item;
+            menuConfirmUntilMs = millis() + MENU_CONFIRM_MS;
+            break;
+          }
+          if (item == MI_RESET_TASTE)                 resetTasteLearning();
+          else if (item == MI_NEW_BEANS)              newBeansInCurrentBag();
+          else if (item == MI_CLEAR_RET)              clearGrinderRetention();
+          else if (brewMode == BrewMode::Espresso)    clearShotHistory();
+          else                                        clearPourHistory();
+          triggerLedFlash();
+          break;
         case MI_MODE:
         {
-          setBrewMode(brewMode == BrewMode::Espresso ? BrewMode::PourOver : BrewMode::Espresso);
+          setBrewMode(nextBrewMode());
           // Las opciones cambian con el modo: el cursor sigue sobre "Modo"
           uint8_t nids[MENU_MAX_ITEMS];
           const uint8_t nn = buildMenuItems(nids);
@@ -210,6 +252,7 @@ void executeButtonMultiClickAction(uint8_t clicks) {
         case MI_RATIO:
         case MI_TARGET_TIME:
         case MI_GRIND:
+        case MI_BAG:           // bolsa en uso (1..99): cada bolsa recuerda su mejor molienda
           if (uiState == UiState::MenuEdit) {
             commitMenuEdit();
             uiState = UiState::Menu;
@@ -222,11 +265,8 @@ void executeButtonMultiClickAction(uint8_t clicks) {
           openTdsScreen();
           break;
         case MI_PROFILE:       // lo que ha aprendido la red neuronal
-          profileShowsShot = (brewMode == BrewMode::Espresso);
+          profileShown = static_cast<uint8_t>(brewMode);
           uiState = UiState::Profile;
-          break;
-        case MI_BAG:           // bolsa de café nueva: historial de molienda limpio
-          startNewBag();
           break;
         case MI_GRIND_DIR:     // sentido del molino
           grindUpCoarser = !grindUpCoarser;
@@ -242,6 +282,9 @@ void executeButtonMultiClickAction(uint8_t clicks) {
           break;
         case MI_BRIDGE:        // reinicia la pila BLE: la Dot se reconecta en ~2 s
           setBookooBridgeEnabled(!bookooBridgeEnabled);
+          break;
+        case MI_SCALE:         // báscula del workflow: AUTO -> DOT -> MINI (la Mini apaga el puente)
+          setScalePref(static_cast<uint8_t>((scalePref + 1) % 3));
           break;
         case MI_RELINK:        // olvidar la Dot (borra la NVS de la báscula)
           uiState = UiState::Main;
@@ -261,14 +304,44 @@ void executeButtonMultiClickAction(uint8_t clicks) {
           uiState = UiState::Main;
           break;
       }
+    } else if (espgActive()) {
+      espgClick();             // espresso guiado: receta, tara del paso o shot
     } else if (brewMode == BrewMode::Espresso) {
       espressoClick();         // shot: arranca / corta
     } else {
-      // Pour-over: en Listo el clic edita la receta; en los demás pasos cambia de vista (el giro, de paso)
+      // Pour-over: en Listo el clic edita la receta; en los pasos de pesar, tara. En los vertidos no hace
+      // nada (tarar ahí reinicia los vertidos: eso es con 2 clics). Las vistas, con la pulsación larga.
       if (guideStep == GuideStep::Ready && currentScreenView == 0) guideRecipeClick();
-      else                                                          guideNextView();
+      else if (guideIsWeighStep(guideStep))                         guideTare();
     }
   }
+}
+
+// En pantalla principal (espresso): las 4 vistas (todas con el PESO como protagonista) y, con la máquina
+// conectada por el puente, una 5ª vista de diagnóstico del puente
+void cycleMainView(int dir) {
+  const int nViews = NUM_SCREEN_VIEWS + (bookooMachineConnected ? 1 : 0);
+  int cur = (currentScreenView < nViews) ? static_cast<int>(currentScreenView) : 0;
+  int nextView = (cur + dir) % nViews;
+  if (nextView < 0) nextView += nViews;
+  currentScreenView = static_cast<uint8_t>(nextView);
+  Serial.printf("[ENCODER] Vista de pantalla cambiada a: %u\n", currentScreenView);
+}
+
+// Pulsación larga: siguiente vista (solo en la pantalla principal)
+void longPressAction() {
+  if (uiState != UiState::Main) return;
+  uiNeedsImmediateRedraw = true;
+  registerUserOrScaleActivity();
+  triggerLedFlash();
+  if (brewMode == BrewMode::PourOver && shotPhase == ShotPhase::Idle) {
+    if (guideRecipeEditing()) guideRecipeDone();
+    guideNextView();
+  } else {
+    espgRecipeDone();
+    cycleMainView(1);
+  }
+  Serial.printf("[BOTON] Pulsacion larga: vista %u.\n", currentScreenView);
 }
 
 void applyEncoderDelta(int32_t delta) {
@@ -277,17 +350,26 @@ void applyEncoderDelta(int32_t delta) {
     registerUserOrScaleActivity();
 
     if (uiState == UiState::Profile) {
-      profileShowsShot = !profileShowsShot;
+      profileShown = static_cast<uint8_t>((profileShown + (delta > 0 ? 1 : 2)) % 3);
     } else if (uiState == UiState::Taste) {
       int8_t& v = (tasteStep == 0) ? tasteAB : tasteST;
       v = static_cast<int8_t>(constrain(static_cast<int>(v) + (delta > 0 ? 1 : -1), -2, 2));
     } else if (uiState == UiState::Chart) {
       chartShowAdvice = !chartShowAdvice;
     } else if (uiState == UiState::TdsMeasure) {
+      // Medio segundo entre pasos: las muescas sobrantes del giro que trajo aquí no saltan nada
+      if ((uint32_t)(millis() - tdsStepMs) < 500UL) return;
+      tdsStepMs = millis();
       if (r2ZeroStep) {
         if (r2State != R2State::Calibrating) r2ZeroStep = false;   // ya hay cero de hoy: a la muestra
       } else if (r2State != R2State::Measuring) {
-        tdsSelectRecord(delta > 0 ? 1 : -1);
+        if (tdsFromGuide) {                                         // sin medir: fuera, a la guía
+          r2CancelMeasure();
+          uiState = UiState::Main;
+          Serial.println("[TDS] Salida sin medir (giro).");
+        } else {
+          tdsSelectRecord(delta > 0 ? 1 : -1);                      // desde el menú: elegir el café
+        }
       }
     } else if (uiState == UiState::PourViewer) {
       const uint8_t n = viewerCount();
@@ -308,8 +390,11 @@ void applyEncoderDelta(int32_t delta) {
       } else if (menuEditItem == MI_TARGET_TIME) {
         espTargetSec = static_cast<uint8_t>(constrain(static_cast<int>(espTargetSec) + static_cast<int>(delta),
                                                       static_cast<int>(ESP_TIME_MIN_S), static_cast<int>(ESP_TIME_MAX_S)));
+      } else if (menuEditItem == MI_BAG) {
+        currentBagId = static_cast<uint16_t>(constrain(static_cast<int>(currentBagId) + static_cast<int>(delta), 1, 99));
       }
     } else if (uiState == UiState::Menu) {
+      menuConfirmItem = 0xFF;   // mover el cursor cancela un "SEGURO?" pendiente
       uint8_t ids[MENU_MAX_ITEMS];
       const int8_t n = static_cast<int8_t>(buildMenuItems(ids));
       menuSelectedIndex = static_cast<int8_t>(menuSelectedIndex + delta);
@@ -319,16 +404,14 @@ void applyEncoderDelta(int32_t delta) {
       // Pour-over guiado: el giro avanza o deshace el paso (una muesca = un paso)
       pourSavedBannerUntilMs = 0;
       if (guideRecipeEditing())                 guideRecipeAdjust(delta);   // receta: ajusta el valor
-      else if (guideRotate(delta > 0 ? 1 : -1)) openTdsScreen();             // del resumen a la medida de TDS
+      else if (guideRotate(delta > 0 ? 1 : -1)) openTdsScreen(true);            // del resumen a la medida de TDS
+    } else if (espgActive()) {
+      // Espresso guiado: igual que el pour-over (con el shot en marcha, girar no hace nada)
+      pourSavedBannerUntilMs = 0;
+      if (espgRecipeEditing())                 espgRecipeAdjust(delta);
+      else if (espgRotate(delta > 0 ? 1 : -1)) openTdsScreen(true);
     } else {
-      // En pantalla principal: girar cambia entre las 4 vistas (todas con el PESO como protagonista) y,
-      // con la máquina conectada por el puente, una 5ª vista de diagnóstico del puente
-      const int nViews = NUM_SCREEN_VIEWS + (bookooMachineConnected ? 1 : 0);
-      int cur = (currentScreenView < nViews) ? static_cast<int>(currentScreenView) : 0;
-      int nextView = (cur + (delta > 0 ? 1 : -1)) % nViews;
-      if (nextView < 0) nextView += nViews;
-      currentScreenView = static_cast<uint8_t>(nextView);
-      Serial.printf("[ENCODER] Vista de pantalla cambiada a: %u\n", currentScreenView);
+      cycleMainView(delta > 0 ? 1 : -1);
     }
   }
 
@@ -369,10 +452,10 @@ void handleRotaryEncoder() {
     encSwDownMs      = now;
     registerUserOrScaleActivity();
   } else if (swDown && encSwPressed) {
-    // Respaldo de pulsación larga (>= 1500 ms) para abrir/cerrar menú si se mantiene presionado
-    if (!encSwLongHandled && encClickCount == 0 && (now - encSwDownMs >= 1500UL)) {
+    // Pulsación larga (>= 0,6 s): cambiar de vista (se ejecuta al cumplirse, sin esperar a soltar)
+    if (!encSwLongHandled && encClickCount == 0 && (now - encSwDownMs >= LONG_PRESS_MS)) {
       encSwLongHandled = true;
-      executeButtonMultiClickAction(3);
+      longPressAction();
     }
   } else if (!swDown && encSwPressed) {
     unsigned long heldMs = now - encSwDownMs;
@@ -474,6 +557,22 @@ static void dumpOledFramebuffer() {
   selfTestPrint("[FB] END");
 }
 
+// Número con signo y decimales que sigue a una orden ('=-1', '=315.4')
+static float readSerialFloat() {
+  char b[16];
+  uint8_t n = 0;
+  unsigned long t0 = millis();
+  while ((millis() - t0) < 300UL && n < sizeof(b) - 1) {
+    if (Serial.available() <= 0) { delay(1); continue; }
+    const int ch = Serial.peek();
+    if (!((ch >= '0' && ch <= '9') || ch == '.' || (ch == '-' && n == 0))) break;
+    b[n++] = static_cast<char>(Serial.read());
+    t0 = millis();
+  }
+  b[n] = '\0';
+  return n ? strtof(b, nullptr) : 0.0f;
+}
+
 // Número decimal que sigue a una orden (espera hasta 300 ms entre dígitos)
 static uint32_t readSerialNumber() {
   uint32_t v = 0;
@@ -505,7 +604,7 @@ void handleSerialCommands() {
       injectDemoPourOver();
     } else if (c == 'k' || c == 'K') {
       // Cambiar de modo (pour-over <-> espresso), como Menú -> 1. Modo
-      setBrewMode(brewMode == BrewMode::Espresso ? BrewMode::PourOver : BrewMode::Espresso);
+      setBrewMode(nextBrewMode());
       uiNeedsImmediateRedraw = true;
     } else if (c == 'e' || c == 'E') {
       // Demostración en vivo de un espresso con la receta actual
@@ -561,7 +660,7 @@ void handleSerialCommands() {
       applyEncoderDelta(c == '>' ? 1 : -1);   // giro simulado
     } else if (c == 'p' || c == 'P') {
       // Tu gusto (red neuronal)
-      profileShowsShot = (brewMode == BrewMode::Espresso);
+      profileShown = static_cast<uint8_t>(brewMode);
       uiState = UiState::Profile;
       pourSavedBannerUntilMs = 0;
       uiNeedsImmediateRedraw = true;
@@ -575,6 +674,24 @@ void handleSerialCommands() {
       executeButtonMultiClickAction(1);        // clic simulado
     } else if (c == ':') {
       executeButtonMultiClickAction(2);        // doble clic simulado
+    } else if (c == ';') {
+      longPressAction();                       // pulsación larga simulada
+    } else if (c == '?') {
+      espgPrintKnownVessels();                 // vasos que recuerda la guía (48_guia_espresso)
+    } else if (c == '^') {
+      // ^<g>: fija el goteo aprendido del espresso (0..8 g) y lo guarda
+      const float g = readSerialFloat();
+      if (g >= 0.0f && g < 8.0f) {
+        espRebaseAvgGrams = g;
+        saveEspressoSettings();
+        Serial.printf("[SHOT] Goteo aprendido fijado en %.2f g.\n", g);
+      }
+    } else if (c == '=') {
+      simManualSet(readSerialFloat());         // báscula simulada: =<g> peso bruto, =-1 salir (30_storage)
+    } else if (c == '+') {
+      simManualPour(readSerialFloat());        // báscula simulada: +<g> vierte (a 4 g/s, o lo que diga *)
+    } else if (c == '*') {
+      simManualRate(readSerialFloat());        // báscula simulada: *<g/s> caudal del vertido (espresso ~2)
     } else if (c == 'j' || c == 'J') {
       // TDS simulado (1.61 %) para el registro de la pantalla TDS, y a "¿cómo sabe?"
       if (uiState != UiState::TdsMeasure) openTdsScreen();
@@ -602,6 +719,8 @@ void handleSerialCommands() {
       pendingScaleTare = true;
     } else if (c == 'b' || c == 'B') {
       setBookooBridgeEnabled(!bookooBridgeEnabled);
+    } else if (c == '%') {
+      setScalePref(static_cast<uint8_t>((scalePref + 1) % 3));   // báscula: AUTO -> DOT -> MINI
     } else if (c == 'r' || c == 'R') {
       clearScaleFromNVS();
     } else if (c == 'c' || c == 'C') {

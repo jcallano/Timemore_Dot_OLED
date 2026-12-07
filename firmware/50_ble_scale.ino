@@ -49,10 +49,22 @@ void executeTimemoreTare() {
                 softwareTareOffset, autoTimerArmed ? "ARMADO" : "OFF");
 }
 
+// Comando a una BooKoo Mini (03 0A cmd d1 d2 xor por 0xFF12)
+bool sendBookooScaleCommand(uint8_t cmd, uint8_t d1, uint8_t d2) {
+  if (!scaleConnected || connectedScaleKind != SCALE_KIND_BOOKOO || pScaleWriteChar == nullptr) return false;
+  uint8_t frame[6];
+  bkproto::buildCommand(frame, cmd, d1, d2);
+  return pScaleWriteChar->writeValue(frame, sizeof(frame), false);
+}
+
 void sendTimemoreKeepAlive() {
   if (!scaleConnected || pScaleWriteChar == nullptr) return;
 
-  if (pScaleWriteChar->getUUID() == NimBLEUUID(UUID16_TIMEMORE_CHR_2A6E)) {
+  if (connectedScaleKind == SCALE_KIND_BOOKOO) {
+    // La Mini manda la batería en cada trama: el sondeo solo reinicia su cuenta de auto-apagado
+    // (firmware V1.4.3 o posterior; los anteriores lo ignoran y se apagan a los minutos configurados).
+    sendBookooScaleCommand(bkproto::CMD_KEEP_AWAKE, 0, 0);
+  } else if (pScaleWriteChar->getUUID() == NimBLEUUID(UUID16_TIMEMORE_CHR_2A6E)) {
     const uint8_t keepAliveCmd[2] = { 0x20, 0x00 };
     pScaleWriteChar->writeValue(keepAliveCmd, sizeof(keepAliveCmd), false);
   } else {
@@ -66,7 +78,7 @@ void sendTimemoreKeepAlive() {
 // tarda su respuesta. Ese tiempo ES el tamaño de la cola, sin tocar la báscula. Con MTU grande: ~0.1 s
 // siempre; con MTU 23 crece 0.1 s por cada trama extra y no baja.
 void sendQueueProbe() {
-  if (!scaleConnected || pScaleWriteChar == nullptr ||
+  if (!scaleConnected || pScaleWriteChar == nullptr || connectedScaleKind != SCALE_KIND_DOT ||
       pScaleWriteChar->getUUID() == NimBLEUUID(UUID16_TIMEMORE_CHR_2A6E)) {
     Serial.println("[COLA] Sin enlace Open Scale con la Dot: sonda no enviada.");
     return;
@@ -118,6 +130,13 @@ void timemoreNotifyCallback(NimBLERemoteCharacteristic* pRemoteCharacteristic,
   }
   if (pr.hasNativeFlow) {
     scaleNativeFlowGps = pr.nativeFlowGps;
+  }
+
+  // Diagnóstico: bytes crudos de la trama de batería (se imprimen en [LINK] cada 5 s)
+  if (pr.batteryRawLen > 0) {
+    for (uint8_t k = 0; k < pr.batteryRawLen; k++) dotBattRaw[k] = pr.batteryRaw[k];
+    dotBattRawLen = pr.batteryRawLen;
+    dotBattFrames = dotBattFrames + 1;
   }
 
   // Batería de la báscula (escrituras simples de un byte: seguras entre núcleos)
@@ -196,10 +215,97 @@ void processWeightSample(const WeightSample& sample) {
   }
 }
 
+// ============================================================================
+// BOOKOO MINI (protocolo oficial: BooKooCode/OpenSource bookoo_mini_scale/protocols.md)
+// Servicio 0x0FFE: 0xFF11 notifica la trama 03 0B de 20 bytes (peso en centésimas, caudal, batería,
+// cronómetro propio) y 0xFF12 recibe comandos 03 0A cmd d1 d2 xor. La tara es por software, como con la
+// Dot: el peso bruto de la Mini entra por el mismo camino (cola -> processWeightSample).
+// ============================================================================
+const char* activeScaleName() {
+  return connectedScaleKind == SCALE_KIND_BOOKOO ? "BooKoo Mini" : "Timemore Dot";
+}
+
+void bookooScaleNotifyCallback(NimBLERemoteCharacteristic* pRemoteCharacteristic,
+                               uint8_t* pData, size_t length, bool isNotify) {
+  (void)pRemoteCharacteristic;
+  (void)isNotify;
+  packetsRxCount = packetsRxCount + 1;
+  bkproto::WeightFrame f = bkproto::parseWeightFrame(pData, length);
+  if (!f.valid) return;
+  if (!f.xorOk) {                        // trama corrupta: mejor perderla que meter un peso falso
+    bookooBadXorFrames = bookooBadXorFrames + 1;
+    return;
+  }
+  weightPacketsRx    = weightPacketsRx + 1;
+  scaleNativeFlowGps = f.flowGps;
+  if (f.batteryPct <= 100 && (f.batteryPct != scaleBatteryPct || !scaleBatteryValid)) {
+    scaleBatteryPct        = f.batteryPct;
+    scaleBatteryValid      = true;
+    uiNeedsImmediateRedraw = true;
+  }
+  // Cronómetro propio en marcha = la Mini no está en el modo de solo peso (no se lo pedimos nunca)
+  if (f.timerMs != bookooScaleTimerMs) {
+    if (f.timerMs > bookooScaleTimerMs && bookooScaleTimerMs != 0) bookooTimerMovedMs = millis();
+    bookooScaleTimerMs = f.timerMs;
+  }
+
+  if (demoLiveActive) return;            // durante la demo en vivo manda el peso simulado
+  WeightSample sample;
+  sample.ms     = millis();
+  sample.grams  = f.grams;
+  sample.stable = false;                 // la Mini no lo dice: lo calcula el motor de caudal
+  if (weightQueue == nullptr || xQueueSend(weightQueue, &sample, 0) != pdTRUE) {
+    droppedWeightSamples = droppedWeightSamples + 1;
+  }
+}
+
+// La Mini se anuncia como "BOOKOO_SC..." (Beanconqueror la reconoce igual). Con una ya vinculada, solo
+// esa MAC. Con el puente encendido nunca: la Mini va directa a la máquina y el puente es para la Dot.
+bool isBookooAdvertisedDevice(const NimBLEAdvertisedDevice* dev) {
+  if (dev == nullptr || bookooBridgeEnabled || scalePref == SCALE_PREF_DOT) return false;
+  if (!dev->haveName()) return false;
+  String upperName = String(dev->getName().c_str());
+  upperName.toUpperCase();
+  if (upperName.indexOf("BOOKOO_SC") < 0) return false;
+  if (hasSavedBookoo && savedBookooMac[0] != '\0') {
+    return strcasecmp(savedBookooMac, dev->getAddress().toString().c_str()) == 0;
+  }
+  return true;
+}
+
+bool discoverAndSubscribeBookoo(NimBLEClient* pClient) {
+  pScaleNotifyChar = nullptr;
+  pScaleWriteChar  = nullptr;
+  NimBLERemoteService* pSvc = pClient->getService(NimBLEUUID((uint16_t)0x0FFE));
+  if (pSvc == nullptr) {
+    Serial.println("[BLE] La BooKoo no ofrece el servicio 0x0FFE.");
+    return false;
+  }
+  pScaleNotifyChar = pSvc->getCharacteristic(NimBLEUUID((uint16_t)0xFF11));
+  pScaleWriteChar  = pSvc->getCharacteristic(NimBLEUUID((uint16_t)0xFF12));
+  if (pScaleNotifyChar == nullptr || !pScaleNotifyChar->canNotify()) {
+    Serial.println("[BLE] La BooKoo no tiene la caracteristica de peso 0xFF11.");
+    return false;
+  }
+  if (!pScaleNotifyChar->subscribe(true, bookooScaleNotifyCallback)) {
+    Serial.println("[BLE] ERROR: no se pudo suscribir a 0xFF11 de la BooKoo.");
+    return false;
+  }
+  Serial.printf("[BLE] Suscrito al peso de la BooKoo (0xFF11)%s.\n",
+                pScaleWriteChar != nullptr ? "; comandos por 0xFF12" : "; SIN canal de comandos");
+  return true;
+}
+
 class ScaleClientCallbacks : public NimBLEClientCallbacks {
 #if defined(NIMBLE_V2)
   void onConnect(NimBLEClient* pClient) override {
     float itvlMs = 0.0f;
+    if (pClient != nullptr && connectedScaleKind == SCALE_KIND_BOOKOO) {
+      Serial.printf("[BLE] Conectado fisicamente a la BooKoo Mini (intervalo %.1f ms).\n",
+                    pClient->getConnInfo().getConnInterval() * 1.25f);
+      bleConnectPhase = BLE_LINK_UP;
+      return;
+    }
     if (pClient != nullptr) {
       itvlMs = pClient->getConnInfo().getConnInterval() * 1.25f;
       // Solicitar intervalo nativo rápido soportado por la Timemore Dot: 10..15 ms (8..12 * 1.25ms, slave_latency = 0)
@@ -215,6 +321,8 @@ class ScaleClientCallbacks : public NimBLEClientCallbacks {
     bleConnectPhase      = BLE_LINK_FAILED;
   }
   bool onConnParamsUpdateRequest(NimBLEClient* pClient, const ble_gap_upd_params* params) override {
+    // La Mini elige su intervalo: no hay medidas de que rechazarlo mejore nada y podría desconectarse
+    if (connectedScaleKind == SCALE_KIND_BOOKOO) return true;
     if (params != nullptr) {
       connParamReqCount = connParamReqCount + 1;
       lastConnReqMin    = params->itvl_min;
@@ -255,7 +363,7 @@ class ScaleClientCallbacks : public NimBLEClientCallbacks {
     doConnectToScale     = false;
     bleDisconnectEvent   = true;   // loop() pone a cero el caudal (estado de loop, no de esta tarea)
     lastScanAttemptMs    = 0;
-    Serial.printf("[BLE] Timemore Dot desconectada (razon=%d). Buscando reconexion inmediata...\n", reason);
+    Serial.printf("[BLE] %s desconectada (razon=%d). Buscando reconexion inmediata...\n", activeScaleName(), reason);
   }
 #else
   void onConnect(NimBLEClient* pClient) override {
@@ -317,6 +425,12 @@ bool isSavedScaleMac(const char* mac) {
          strcasecmp(savedTimemoreMac, mac) == 0;
 }
 
+// La MAC es la de una báscula ya vinculada (Dot o BooKoo): no se descarta si tarda en mandar peso
+bool isAnySavedScaleMac(const char* mac) {
+  return isSavedScaleMac(mac) ||
+         (hasSavedBookoo && savedBookooMac[0] != '\0' && mac != nullptr && strcasecmp(savedBookooMac, mac) == 0);
+}
+
 bool isTimemoreAdvertisedDevice(const NimBLEAdvertisedDevice* dev) {
   if (dev == nullptr) return false;
 
@@ -367,7 +481,11 @@ void r2OnStackShutdown();
 void handleScannedDevice(const NimBLEAdvertisedDevice* dev) {
   handleR2Advert(dev);   // refractómetro DiFluid R2 (solo mientras se busca)
   if (!dev || scaleConnected || doConnectToScale) return;
-  if (!isTimemoreAdvertisedDevice(dev)) return;
+  // Una sola báscula: la que pida el menú (Dot, Mini o la primera que aparezca)
+  uint8_t kind = 0;
+  if (scalePref != SCALE_PREF_BOOKOO && isTimemoreAdvertisedDevice(dev)) kind = SCALE_KIND_DOT;
+  else if (isBookooAdvertisedDevice(dev))                                kind = SCALE_KIND_BOOKOO;
+  if (kind == 0) return;
   if (!dev->isConnectable()) return;
   if (isMacRejected(dev->getAddress().toString().c_str())) return;
 
@@ -379,10 +497,12 @@ void handleScannedDevice(const NimBLEAdvertisedDevice* dev) {
   candidateMac[sizeof(candidateMac) - 1] = '\0';
   candidateAddrType = addrType;
   candidateRSSI     = rssi;
+  candidateKind     = kind;
   candidateFound    = true;
   doConnectToScale  = true;
   pendingStopScan   = true;
-  Serial.printf("[SCAN] Timemore Dot detectada: MAC=%s (tipo=%u, RSSI=%d dBm)\n",
+  Serial.printf("[SCAN] %s detectada: MAC=%s (tipo=%u, RSSI=%d dBm)\n",
+                kind == SCALE_KIND_BOOKOO ? "BooKoo Mini" : "Timemore Dot",
                 candidateMac, candidateAddrType, candidateRSSI);
 }
 
@@ -576,8 +696,9 @@ bool beginScaleConnection(uint8_t addrType, uint32_t timeoutMs) {
   }
 
   bleConnectAddrType = addrType;
+  connectedScaleKind = candidateKind;   // los callbacks de NimBLE ya saben qué báscula es
   NimBLEAddress addr(std::string(candidateMac), addrType);
-  Serial.printf("[BLE] Conectando a Timemore Dot [%s] (tipo=%u)...\n", candidateMac, addrType);
+  Serial.printf("[BLE] Conectando a %s [%s] (tipo=%u)...\n", activeScaleName(), candidateMac, addrType);
   bleConnectStartMs = millis();
   bleConnectPhase   = BLE_CONNECTING;
 
@@ -654,9 +775,12 @@ void serviceBleConnection() {
 bool finishScaleConnection(uint8_t connectedAddrType) {
   if (pScaleClient == nullptr || !pScaleClient->isConnected()) return false;
 
-  if (!discoverAndSubscribeTimemore(pScaleClient)) {
+  const bool bookoo = (connectedScaleKind == SCALE_KIND_BOOKOO);
+  const bool subscribed = bookoo ? discoverAndSubscribeBookoo(pScaleClient)
+                                 : discoverAndSubscribeTimemore(pScaleClient);
+  if (!subscribed) {
     pScaleClient->disconnect();
-    if (!isSavedScaleMac(candidateMac)) {
+    if (!isAnySavedScaleMac(candidateMac)) {
       rejectMac(candidateMac);
     }
     return false;
@@ -675,7 +799,24 @@ bool finishScaleConnection(uint8_t connectedAddrType) {
   strncpy(pendingSaveMac, candidateMac, sizeof(pendingSaveMac) - 1);
   pendingSaveMac[sizeof(pendingSaveMac) - 1] = '\0';
   pendingSaveAddrType = connectedAddrType;
+  pendingSaveKind     = connectedScaleKind;
   pendingScaleSave    = true;
+
+  if (bookoo) {
+    // La Mini manda batería en cada trama y tramas de 20 bytes: sin sondeo de batería, sin MTU grande
+    // y sin imponer el intervalo de conexión (eso es para la cola de la Dot).
+    scaleBatteryValid       = false;
+    pendingBatteryQueryAtMs = 0;
+    pendingMtuExchangeAtMs  = 0;
+    connItvlFixAttempts     = 5;
+    lastKeepAliveSentMs     = millis();
+    bookooScaleTimerMs      = 0;
+    bookooTimerMovedMs      = 0;
+    bookooBadXorFrames      = 0;
+    Serial.printf("[BLE] >>> CONEXION EXITOSA con BooKoo Mini (%s, tipo=%u) <<<\n",
+                  candidateMac, connectedAddrType);
+    return true;
+  }
 
   // Lectura inicial de batería (Opcode 0x02, Cmd 0x05) 150 ms después de suscribir el CCCD, con un
   // segundo intento a los 1.2 s si no hubo respuesta. Programado en loop(), sin delay().

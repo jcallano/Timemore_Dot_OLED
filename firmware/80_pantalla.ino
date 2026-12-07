@@ -28,7 +28,7 @@ void renderPourOverViewerOled() {
 
   // Cabecera invertida: "#1 250G 1:16.7 02:45"
   char hdr[32];
-  snprintf(hdr, sizeof(hdr), "#%u %3.0fg 1:%4.1f %02u:%02u",
+  snprintf(hdr, sizeof(hdr), rec.method == 1 ? "A%u %3.0fg 1:%4.1f %02u:%02u" : "#%u %3.0fg 1:%4.1f %02u:%02u",
            rec.pourId, rec.finalWeightGrams, rec.finalRatio, minPart, secPart);
   oledDrawText(2, 2, hdr, 1, true);
 
@@ -102,6 +102,18 @@ void renderPourOverViewerOled() {
 // Opción del menú que se está editando (dosis, ratio o tiempo) en UiState::MenuEdit
 uint8_t menuEditItem = MI_DOSE;
 
+// Pantalla de TDS abierta girando desde el resumen de una guía: girar en la muestra sale (85_controles.ino)
+bool tdsFromGuide = false;
+
+// Opciones que borran (historial, gusto): el 1er clic pide confirmación y el 2º, antes de 4 s y sin
+// mover el cursor, la ejecuta. Girar o elegir otra opción la cancela.
+static constexpr uint32_t MENU_CONFIRM_MS = 4000UL;
+uint8_t menuConfirmItem          = 0xFF;
+unsigned long menuConfirmUntilMs = 0;
+bool menuConfirmArmed(uint8_t id) {
+  return menuConfirmItem == id && (int32_t)(menuConfirmUntilMs - millis()) > 0;
+}
+
 // Opciones del menú según el modo. Devuelve cuántas hay. Orden: lo de cada día arriba (receta,
 // historial, modo) y lo técnico abajo.
 uint8_t buildMenuItems(uint8_t* ids) {
@@ -113,11 +125,13 @@ uint8_t buildMenuItems(uint8_t* ids) {
     ids[n++] = MI_GRIND;
     ids[n++] = MI_TDS;
     ids[n++] = MI_BAG;
+    ids[n++] = MI_NEW_BEANS;   // la bolsa con ese número ya es otro café
     ids[n++] = MI_GRIND_DIR;
   } else {
     // La receta del pour-over (dosis, ratio, bloom, molienda y agua) se ajusta en la pantalla Listo (41_guia.ino)
     ids[n++] = MI_TDS;
     ids[n++] = MI_BAG;
+    ids[n++] = MI_NEW_BEANS;   // la bolsa con ese número ya es otro café
     ids[n++] = MI_GRIND_DIR;
   }
   ids[n++] = MI_PROFILE;
@@ -125,8 +139,12 @@ uint8_t buildMenuItems(uint8_t* ids) {
   ids[n++] = MI_MODE;
   ids[n++] = MI_BRIGHT;
   ids[n++] = MI_LANG;
-  ids[n++] = MI_BRIDGE;
+  ids[n++] = MI_SCALE;
+  if (scalePref != SCALE_PREF_BOOKOO) ids[n++] = MI_BRIDGE;   // con la Mini el puente no existe
   ids[n++] = MI_RELINK;
+  ids[n++] = MI_CLEAR_HIST;    // borrar y reiniciar: abajo, con los técnicos, y con confirmación
+  ids[n++] = MI_RESET_TASTE;
+  ids[n++] = MI_CLEAR_RET;
   ids[n++] = MI_UPDATE;
   ids[n++] = MI_SLEEP;
   ids[n++] = MI_EXIT;
@@ -138,7 +156,7 @@ static void menuItemLabel(uint8_t id, uint8_t num, bool editing, char* out, size
   const bool esp = (brewMode == BrewMode::Espresso);
   const char* mark = editing ? " <" : "";
   switch (id) {
-    case MI_MODE:        snprintf(out, cap, TR("%u.MODO: %s", "%u.MODE: %s"), num, esp ? "ESPRESSO" : "POUR-OVER"); break;
+    case MI_MODE:        snprintf(out, cap, TR("%u.MODO: %s", "%u.MODE: %s"), num, esp ? "ESPRESSO" : (brewMode == BrewMode::AeroPress ? "AEROPRESS" : "POUR-OVER")); break;
     case MI_HISTORY:
       if (esp) snprintf(out, cap, "%u.SHOTS (%u/%u)", num, savedShotsCount, MAX_SAVED_SHOTS);
       else     snprintf(out, cap, "%u.POUR-OVERS (%u/%u)", num, savedPoursCount, MAX_SAVED_POURS);
@@ -150,12 +168,33 @@ static void menuItemLabel(uint8_t id, uint8_t num, bool editing, char* out, size
       snprintf(out, cap, TR("%u.BRILLO: %s", "%u.BRIGHTNESS: %s"), num, oledBrightnessLevel == 2 ? TR("ALTO", "HIGH") : (oledBrightnessLevel == 1 ? "MED" : TR("BAJO", "LOW")));
       break;
     case MI_BRIDGE:      snprintf(out, cap, TR("%u.PUENTE BOOKOO: %s", "%u.BOOKOO BRIDGE: %s"), num, bookooBridgeEnabled ? "ON" : "OFF"); break;
-    case MI_RELINK:      snprintf(out, cap, TR("%u.RE-VINCULAR DOT", "%u.RE-PAIR DOT"), num); break;
+    case MI_SCALE:
+      snprintf(out, cap, TR("%u.BASCULA: %s", "%u.SCALE: %s"), num,
+               scalePref == SCALE_PREF_DOT ? "DOT" : (scalePref == SCALE_PREF_BOOKOO ? "MINI" : "AUTO"));
+      break;
+    case MI_RELINK:      snprintf(out, cap, TR("%u.RE-VINCULAR BASC.", "%u.RE-PAIR SCALE"), num); break;
     case MI_TDS:         snprintf(out, cap, "%u.TDS (R2)%s", num, r2Connected() ? " ON" : ""); break;
     case MI_LANG:        snprintf(out, cap, uiEnglish ? "%u.LANGUAGE: ENGLISH" : "%u.IDIOMA: ESPANOL", num); break;
     case MI_PROFILE:     snprintf(out, cap, TR("%u.TU GUSTO (IA)", "%u.YOUR TASTE (AI)"), num); break;
     case MI_GRIND:       snprintf(out, cap, TR("%u.MOLINO: %.1f%s", "%u.GRINDER: %.1f%s"), num, grindForMode(), mark); break;
-    case MI_BAG:         snprintf(out, cap, TR("%u.BOLSA NUEVA (#%u)", "%u.NEW BAG (#%u)"), num, currentBagId); break;
+    case MI_BAG:         snprintf(out, cap, TR("%u.BOLSA: #%u%s", "%u.BAG: #%u%s"), num, currentBagId, mark); break;
+    case MI_CLEAR_HIST:
+      if (menuConfirmArmed(id)) snprintf(out, cap, TR("%u.SEGURO? CLIC = SI", "%u.SURE? CLICK = YES"), num);
+      else if (esp)             snprintf(out, cap, TR("%u.BORRAR SHOTS", "%u.CLEAR SHOTS"), num);
+      else                      snprintf(out, cap, TR("%u.BORRAR POUR-OVERS", "%u.CLEAR POUR-OVERS"), num);
+      break;
+    case MI_RESET_TASTE:
+      if (menuConfirmArmed(id)) snprintf(out, cap, TR("%u.SEGURO? CLIC = SI", "%u.SURE? CLICK = YES"), num);
+      else                      snprintf(out, cap, TR("%u.REINICIAR GUSTO", "%u.RESET TASTE (AI)"), num);
+      break;
+    case MI_NEW_BEANS:
+      if (menuConfirmArmed(id)) snprintf(out, cap, TR("%u.SEGURO? CLIC = SI", "%u.SURE? CLICK = YES"), num);
+      else                      snprintf(out, cap, TR("%u.CAFE NUEVO EN #%u", "%u.NEW BEANS IN #%u"), num, currentBagId);
+      break;
+    case MI_CLEAR_RET:
+      if (menuConfirmArmed(id)) snprintf(out, cap, TR("%u.SEGURO? CLIC = SI", "%u.SURE? CLICK = YES"), num);
+      else                      snprintf(out, cap, TR("%u.BORRAR RETENCION", "%u.CLEAR RETENTION"), num);
+      break;
     case MI_GRIND_DIR:   snprintf(out, cap, TR("%u.MOLINO+: %s", "%u.GRINDER+: %s"), num, grindUpCoarser ? TR("GRUESO", "COARSER") : TR("FINO", "FINER")); break;
     case MI_UPDATE:      snprintf(out, cap, TR("%u.ACTUALIZAR (BLE)", "%u.UPDATE (BLE)"), num); break;
     case MI_SLEEP:       snprintf(out, cap, TR("%u.APAGAR (SLEEP)", "%u.POWER OFF (SLEEP)"), num); break;
@@ -200,6 +239,86 @@ void renderSettingsMenuOled() {
 }
 
 // ============================================================================
+// BARRAS SUPERIORES: báscula elegida o conectada
+// ============================================================================
+void drawLocalBatteryIcon(int x, int y);
+
+// Texto de la barra de estado mientras no hay báscula, según la elegida en el menú
+const char* scaleSearchLabel() {
+  if (scalePref == SCALE_PREF_BOOKOO) return TR("BUSCANDO MINI...", "SEARCHING MINI...");
+  if (scalePref == SCALE_PREF_DOT || bookooBridgeEnabled) return TR("BUSCANDO DOT...", "SEARCHING DOT...");
+  return TR("BUSCANDO BASCULA", "SEARCHING SCALE");
+}
+
+// Sin báscula: qué falta, según la elegida en el menú (texto corto para la barra de las guías)
+const char* scaleMissingLabel() {
+  if (scalePref == SCALE_PREF_BOOKOO) return TR("SIN MINI", "NO MINI");
+  if (scalePref == SCALE_PREF_DOT || bookooBridgeEnabled) return TR("SIN DOT", "NO DOT");
+  return TR("SIN BASC.", "NO SCALE");
+}
+
+// Barra superior de las guías (invertida): el paso a la izquierda; a la derecha la báscula conectada en
+// un recuadro negro ("DOT" / "MINI") y el cronómetro o el número de paso. Si no cabe todo, se quita el
+// número de paso (es lo menos importante); el cronómetro nunca se quita.
+void drawGuideTopBar(const char* name, const char* rightTxt, bool rightIsStepCount) {
+  oledFillRect(0, 0, 128, 11, true);
+  oledDrawText(2, 2, name, 1, true);
+  if (!scaleConnected && !demoLiveActive) {
+    const char* t = scaleMissingLabel();
+    oledDrawText(126 - static_cast<int>(strlen(t)) * 6, 2, t, 1, true);
+    return;
+  }
+  if (!scaleConnected) {   // demo o báscula simulada: sin recuadro, el número de paso siempre cabe
+    oledDrawText(126 - static_cast<int>(strlen(rightTxt)) * 6, 2, rightTxt, 1, true);
+    return;
+  }
+  const int nameEnd = 2 + static_cast<int>(strlen(name)) * 6;
+  const char* scaleName = (connectedScaleKind == SCALE_KIND_BOOKOO) ? "MINI" : "DOT";
+
+  // El recuadro alterna cada GUIDE_CHIP_MS: báscula con su batería ("MINI 90%") -> batería del display
+  // (con icono). Sin lectura de la batería de la báscula, solo su nombre. Solo cambia la fila de arriba
+  // (una página del OLED cada 3 s): no estorba a la lectura del peso.
+  static constexpr uint32_t GUIDE_CHIP_MS = 3000UL;
+  uint8_t phases[2];
+  uint8_t np = 0;
+  phases[np++] = (scaleConnected && scaleBatteryValid) ? 1 : 0;
+  if (localBattSensorPresent && localBattHasReading) phases[np++] = 2;
+  uint8_t phase = phases[(millis() / GUIDE_CHIP_MS) % np];
+
+  char chip[12];
+  bool icon = false;
+  int chipW = 0;
+  int rightX = 0, chipX = 0;
+  for (uint8_t attempt = 0; attempt < 2; attempt++) {
+    if (phase == 1)      snprintf(chip, sizeof(chip), "%s %u%%", scaleName, scaleBatteryPct);
+    else if (phase == 2) snprintf(chip, sizeof(chip), "%u%%", localBattPct);
+    else                 snprintf(chip, sizeof(chip), "%s", scaleName);
+    icon   = (phase == 2);
+    chipW  = static_cast<int>(strlen(chip)) * 6 + 3 + (icon ? 15 : 0);
+    rightX = 126 - static_cast<int>(strlen(rightTxt)) * 6;
+    chipX  = rightX - 4 - chipW;
+    if (chipX < nameEnd + 2 && rightIsStepCount) {   // sin el número de paso
+      rightTxt = "";
+      chipX    = 127 - chipW;
+    }
+    if (chipX >= nameEnd + 2 || phase == 0) break;
+    phase = 0;                                         // no cabe: solo el nombre de la báscula
+  }
+  oledDrawText(126 - static_cast<int>(strlen(rightTxt)) * 6, 2, rightTxt, 1, true);
+  if (scaleConnected && chipX >= nameEnd + 2) {
+    oledFillRect(chipX, 1, chipW, 9, false);
+    if (icon) drawLocalBatteryIcon(chipX + 2, 2);      // la batería del display, con su icono
+    oledDrawText(chipX + 2 + (icon ? 15 : 0), 2, chip, 1, false);
+  }
+}
+
+// La Mini tiene su cronómetro en marcha sin que se lo pidamos: no está en el modo de solo peso
+bool bookooModeWarning() {
+  return scaleConnected && connectedScaleKind == SCALE_KIND_BOOKOO && bookooTimerMovedMs != 0 &&
+         (uint32_t)(millis() - bookooTimerMovedMs) < 3000UL;
+}
+
+// ============================================================================
 // MODO ESPRESSO: vista del shot y visor de shots
 // ============================================================================
 //   1.8G/S    18.0>36.0G 28S     caudal | receta (dosis > objetivo, tiempo objetivo)
@@ -210,20 +329,20 @@ void renderSettingsMenuOled() {
 void renderEspressoViewOled(const char* timeBuf) {
   const unsigned long now = millis();
   // Barra superior
-  if (scaleConnected) {
+  if (scaleConnected || demoLiveActive) {   // con la demo o la báscula simulada, también
     char fb[10];
     snprintf(fb, sizeof(fb), "%.1fg/S", fabsf(displayedFlowRateGps));
     oledDrawText(0, 1, fb, 1);
     char rb[22];
-    snprintf(rb, sizeof(rb), "%.1f>%.1fg %uS", espDoseGrams, espressoTargetGrams(), espTargetSec);
+    snprintf(rb, sizeof(rb), "%.1f>%.1fg %uS", espShotDoseGrams(), espressoTargetGrams(), espTargetSec);
     oledDrawText(128 - 6 * static_cast<int>(strlen(rb)), 1, rb, 1);
   } else {
-    oledDrawText(0, 1, TR("BUSCANDO DOT...", "SEARCHING DOT..."), 1);
+    oledDrawText(0, 1, scaleSearchLabel(), 1);
   }
   oledDrawHLine(0, 10, 128, true);
 
   // Peso
-  float w = currentWeightGrams;
+  float w = espShotWeight();   // con la taza fuera (salto de peso), el último peso bueno
   if (fabsf(w) < 0.05f) w = 0.0f;
   char wb[12];
   snprintf(wb, sizeof(wb), "%5.1f", w);
@@ -248,7 +367,8 @@ void renderEspressoViewOled(const char* timeBuf) {
   // Ratio y preinfusión | estado y cronómetro
   for (int yy = 47; yy < 64; yy++) oledDrawPixel(70, yy, true);
   char l[16];
-  const float ratio = (espDoseGrams > 0.1f && w > 0.0f) ? w / espDoseGrams : 0.0f;
+  const float dose  = espShotDoseGrams();
+  const float ratio = (dose > 0.1f && w > 0.0f) ? w / dose : 0.0f;
   snprintf(l, sizeof(l), "1:%.2f", ratio);
   oledDrawText(0, 48, l, 1);
   if (shotPhase != ShotPhase::Idle && shotPiKnown && shotFirstDropMs != 0) {
@@ -261,7 +381,8 @@ void renderEspressoViewOled(const char* timeBuf) {
   oledDrawText(0, 57, l, 1);
 
   const char* st;
-  if (shotPhase == ShotPhase::Running)       st = inCutZone ? TR("CORTA!", "STOP!") : (w >= cut - 3.0f ? TR("CASI", "ALMOST") : "SHOT");
+  if (espressoDisturbed())                   st = TR("SIN TAZA", "CUP OFF");
+  else if (shotPhase == ShotPhase::Running)  st = inCutZone ? TR("CORTA!", "STOP!") : (w >= cut - 3.0f ? TR("CASI", "ALMOST") : "SHOT");
   else if (shotPhase == ShotPhase::Settling) st = TR("GOTEO", "DRIP");
   else if (espressoArmed())                  st = TR("LISTO", "READY");
   else                                       st = "ESPRESSO";
@@ -343,16 +464,20 @@ void renderShotViewerOled() {
   }
 }
 
-// Tu gusto (red neuronal): lo que ha aprendido de tus valoraciones. Girar cambia filtro / espresso.
-bool profileShowsShot = false;
+// Tu gusto (red neuronal): lo que ha aprendido de tus valoraciones. Girar cambia V60 / espresso / AeroPress.
+uint8_t profileShown = 0;   // 0 V60, 1 espresso, 2 AeroPress
+taste::Model& tasteModelFor(uint8_t prof);
 void renderProfileOled() {
   oledFillRect(0, 0, 128, 11, true);
-  oledDrawText(2, 2, profileShowsShot ? TR("TU GUSTO: ESPRESSO", "YOUR TASTE: ESPRESSO") : TR("TU GUSTO: FILTRADO", "YOUR TASTE: FILTER"), 1, true);
+  const char* title = profileShown == 1 ? TR("TU GUSTO: ESPRESSO", "YOUR TASTE: ESPRESSO")
+                    : profileShown == 2 ? TR("TU GUSTO: AEROPRESS", "YOUR TASTE: AEROPRESS")
+                                        : TR("TU GUSTO: V60", "YOUR TASTE: V60");
+  oledDrawText(2, 2, title, 1, true);
   char lines[5][22];
-  const uint8_t n = describeTaste(profileShowsShot, lines);
+  const uint8_t n = describeTaste(profileShown, lines);
   for (uint8_t i = 0; i < n && i < 4; i++) oledDrawText(0, 14 + i * 10, lines[i], 1);
   oledDrawHLine(0, 54, 128, true);
-  const taste::Weights& w = tasteModel.weights();
+  const taste::Weights& w = tasteModelFor(profileShown).weights();
   char f[24];
   if (w.samplesSeen == 0) snprintf(f, sizeof(f), TR("RED NEURONAL: 0 CAFES", "NEURAL NET: 0 COFFEES"));
   else                    snprintf(f, sizeof(f), TR("%u CAFE%s ERROR %.1f", "%u COFFEE%s ERROR %.1f"), w.samplesSeen, w.samplesSeen == 1 ? "" : "S",
@@ -391,6 +516,7 @@ void renderTasteOled() {
 // Gráfico de control: EY en horizontal, TDS en vertical, la zona del punto dulce y los cafés de la bolsa
 void renderChartOled() {
   const bool shot = r2TargetIsShot;
+  const uint8_t prof = recordProfile(shot, r2TargetId);   // V60 y AeroPress no se mezclan
   float v = 0.0f;
   if (!recordTds(shot, r2TargetId, &v, nullptr)) {
     oledDrawText(4, 24, TR("SIN TDS MEDIDO", "NO TDS MEASURED"), 1);
@@ -404,7 +530,7 @@ void renderChartOled() {
   if (chartShowAdvice) {
     oledFillRect(0, 0, 128, 11, true);
     char h[24];
-    snprintf(h, sizeof(h), TR("%s #%u: SUGERENCIA", "%s #%u: ADVICE"), shot ? "SHOT" : "POUR", r2TargetId);
+    snprintf(h, sizeof(h), TR("%s #%u: SUGERENCIA", "%s #%u: ADVICE"), shot ? "SHOT" : (prof == 2 ? "AERO" : "POUR"), r2TargetId);
     oledDrawText(2, 2, h, 1, true);
     if (!tasted) {
       oledDrawText(0, 16, TR("PRIMERO PRUEBALO:", "TASTE IT FIRST:"), 1);
@@ -432,7 +558,7 @@ void renderChartOled() {
   for (float e = 16.0f; e < eyMax; e += 2.0f) { oledDrawPixel(px(e), H - 2, true); oledDrawPixel(px(e), 1, true); }
   // Zona del punto dulce (punteada)
   float cEy, cT, hEy, hT;
-  sweetSpot(shot, &cEy, &cT, &hEy, &hT);
+  sweetSpotFor(prof, &cEy, &cT, &hEy, &hT);
   const int zx0 = px(cEy - hEy), zx1 = px(cEy + hEy), zy0 = py(cT + hT), zy1 = py(cT - hT);
   for (int x = zx0; x <= zx1; x += 2) { oledDrawPixel(x, zy0, true); oledDrawPixel(x, zy1, true); }
   for (int y = zy0; y <= zy1; y += 2) { oledDrawPixel(zx0, y, true); oledDrawPixel(zx1, y, true); }
@@ -441,7 +567,7 @@ void renderChartOled() {
   for (uint8_t i = 0; i < n; i++) {
     const uint16_t id = shot ? savedShots[i].shotId : psramSavedPours[i].pourId;
     float ov;
-    if (id == r2TargetId || !recordTds(shot, id, &ov, nullptr)) continue;
+    if (id == r2TargetId || recordProfile(shot, id) != prof || !recordTds(shot, id, &ov, nullptr)) continue;
     const float oe = recordEy(shot, id, nullptr);
     if (oe <= 0.0f) continue;
     const int x = px(oe), y = py(ov);
@@ -588,9 +714,13 @@ void renderTdsMeasureOled() {
     oledDrawText(0, 44, l, 1);
   }
   oledDrawHLine(0, 53, 128, true);
-  if (measuring)                  oledDrawText(0, 56, TR("1C:CANCELAR", "1C:CANCEL"), 1);
-  else if (r2State == R2State::Ready) oledDrawText(0, 56, TR("1C:MEDIR   GIRA:REG", "1C:MEASURE TURN:REC"), 1);
-  else if (r2State == R2State::Off || r2State == R2State::Failed) oledDrawText(0, 56, TR("1C:CONECTAR 2C:SALIR", "1C:CONNECT 2C:EXIT"), 1);
+  const bool offOrFailed = (r2State == R2State::Off || r2State == R2State::Failed);
+  if (measuring)                                 oledDrawText(0, 56, TR("1C:CANCELAR", "1C:CANCEL"), 1);
+  else if (tdsFromGuide && r2State == R2State::Ready) oledDrawText(0, 56, TR("1C:MEDIR  GIRA:SALIR", "1C:MEASURE TURN:EXIT"), 1);
+  else if (tdsFromGuide && offOrFailed)          oledDrawText(0, 56, TR("1C:CONECTA GIRA:SALIR", "1C:CONNECT TURN:EXIT"), 1);
+  else if (tdsFromGuide)                         oledDrawText(0, 56, TR("GIRA:SALIR SIN MEDIR", "TURN:EXIT, NO TDS"), 1);
+  else if (r2State == R2State::Ready)            oledDrawText(0, 56, TR("1C:MEDIR   GIRA:REG", "1C:MEASURE TURN:REC"), 1);
+  else if (offOrFailed)                          oledDrawText(0, 56, TR("1C:CONECTAR 2C:SALIR", "1C:CONNECT 2C:EXIT"), 1);
 }
 
 // Icono de 13x7 px de la batería del propio display (18650 vía divisor en GPIO 4).
@@ -722,6 +852,8 @@ void renderBookooBridgeOled() {
   }
 }
 
+void renderEspGuideOled();
+
 void renderOledScreen() {
   if (!oledPresent) return;
 
@@ -828,6 +960,12 @@ void renderOledScreen() {
   }
 
   // Modo espresso: la vista 0 es la del shot (las vistas 1 a 3 son comunes)
+  if (currentScreenView == 0 && (brewMode == BrewMode::AeroPress ||
+                                 (brewMode == BrewMode::Espresso && espgActive() && espStep != EspStep::Shot))) {
+    renderEspGuideOled();   // espresso guiado (82_pantalla_guia.ino); el paso Shot usa la vista del shot
+    oledFlush();
+    return;
+  }
   if (brewMode == BrewMode::Espresso && currentScreenView == 0) {
     unsigned long ms = timerAccumulatedMs;
     if (timerRunning) ms += (now - timerStartMillis);
@@ -842,7 +980,9 @@ void renderOledScreen() {
   if (scaleConnected) {
     {
       // "DOT" + indicador del puente BooKoo: "bk" = anunciando, "BK" en negativo = máquina conectada
-      if (bookooBridgeEnabled) {
+      if (connectedScaleKind == SCALE_KIND_BOOKOO) {
+        oledDrawText(0, 1, "MINI", 1);   // con la Mini nunca hay puente
+      } else if (bookooBridgeEnabled) {
         oledDrawText(0, 1, "DOT", 1);
         if (bookooMachineConnected) {
           oledFillRect(20, 0, 15, 9, true);
@@ -853,7 +993,9 @@ void renderOledScreen() {
       } else {
         oledDrawText(0, 1, "DOT:OK", 1);
       }
-      if (fabsf(currentFlowRateGps) >= 0.15f) {
+      if (bookooModeWarning()) {
+        oledDrawText(40, 1, TR("[MODO]", "[MODE]"), 1);   // poner la Mini en solo peso
+      } else if (fabsf(currentFlowRateGps) >= 0.15f) {
         oledDrawText(40, 1, "[FLOW]", 1);
       } else if (weightIsStable) {
         oledDrawText(40, 1, "[STBL]", 1);
@@ -867,7 +1009,7 @@ void renderOledScreen() {
       oledDrawText(localBattSensorPresent ? 84 : 104, 1, battBuf, 1);
     }
   } else {
-    oledDrawText(0, 1, TR("BUSCANDO DOT...", "SEARCHING DOT..."), 1);
+    oledDrawText(0, 1, scaleSearchLabel(), 1);
   }
   drawLocalBatteryIcon(115, 1);
   oledDrawHLine(0, 10, 128, true);

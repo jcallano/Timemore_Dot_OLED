@@ -427,6 +427,11 @@ void serviceBookooBridge() {
 // crear o quitar el servidor GATT (NimBLE no permite cambiar servicios con conexiones activas).
 void setBookooBridgeEnabled(bool enable) {
   if (enable == bookooBridgeEnabled) return;
+  if (enable && scalePref == SCALE_PREF_BOOKOO) {
+    // La Mini se conecta directo a la máquina: el puente solo tiene sentido con la Dot
+    Serial.println("[BOOKOO] Puente no disponible con la bascula BooKoo Mini elegida.");
+    return;
+  }
   bookooBridgeEnabled = enable;
   Preferences p;
   p.begin(NVS_POUR_NAMESPACE, false);
@@ -436,4 +441,25 @@ void setBookooBridgeEnabled(bool enable) {
   shutdownBleStack();
   initBleStack();
   startTimemoreScan();
+}
+
+// Báscula del workflow (menú y orden serie '%'): AUTO -> DOT -> MINI. Elegir la Mini apaga el puente.
+void setScalePref(uint8_t pref) {
+  if (pref > SCALE_PREF_BOOKOO) pref = SCALE_PREF_AUTO;
+  if (pref == scalePref) return;
+  scalePref = pref;
+  Preferences p;
+  p.begin(NVS_POUR_NAMESPACE, false);
+  p.putUChar("sc_pref", pref);
+  p.end();
+  Serial.printf("[BASCULA] Elegida: %s\n",
+                pref == SCALE_PREF_DOT ? "Timemore Dot" : (pref == SCALE_PREF_BOOKOO ? "BooKoo Mini" : "automatica"));
+  if (pref == SCALE_PREF_BOOKOO && bookooBridgeEnabled) {
+    setBookooBridgeEnabled(false);   // reinicia la pila BLE: se buscará la Mini desde cero
+    return;
+  }
+  // Si la conectada no es la elegida, se suelta y se busca la buena
+  const bool mismatch = (pref == SCALE_PREF_DOT && connectedScaleKind == SCALE_KIND_BOOKOO) ||
+                        (pref == SCALE_PREF_BOOKOO && connectedScaleKind == SCALE_KIND_DOT);
+  if (scaleConnected && mismatch && pScaleClient != nullptr) pScaleClient->disconnect();
 }

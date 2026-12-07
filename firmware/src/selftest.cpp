@@ -314,6 +314,21 @@ void testBookoo() {
   const uint8_t junk[3] = {0x02, 0x00, 0x00};
   check(!bkproto::parseCommand(junk, sizeof(junk)).valid, "BooKoo: trama ajena ignorada");
 
+  // Cliente de una BooKoo Mini real: leer la trama que fabrica el puente (ida y vuelta)
+  bkproto::buildWeightFrame(f, 4321, -12.34f, 1.25f, 77);
+  bkproto::WeightFrame wf = bkproto::parseWeightFrame(f, 20);
+  check(wf.valid && wf.xorOk && near(wf.grams, -12.34f, 0.001f) && near(wf.flowGps, 1.25f, 0.001f) &&
+        wf.timerMs == 4321 && wf.batteryPct == 77, "BooKoo Mini: lee peso, caudal, cronometro y bateria");
+  f[9] ^= 0x01;
+  check(!bkproto::parseWeightFrame(f, 20).xorOk, "BooKoo Mini: XOR incorrecto detectado");
+  check(!bkproto::parseWeightFrame(f, 19).valid && !bkproto::parseWeightFrame(tare, 6).valid,
+        "BooKoo Mini: trama corta o de comando ignorada");
+  uint8_t cmd[6];
+  bkproto::buildCommand(cmd, bkproto::CMD_TARE, 0, 0);
+  check(memcmp(cmd, tare, 6) == 0, "BooKoo Mini: comando tara con XOR 08");
+  bkproto::buildCommand(cmd, bkproto::CMD_KEEP_AWAKE, 0, 0);
+  check(cmd[5] == (0x03 ^ 0x0A ^ 0x25), "BooKoo Mini: comando mantener despierta");
+
   const uint8_t mac[6] = {0xA4, 0x6D, 0x33, 0x89, 0x60, 0x58};
   char name[24];
   bkproto::formatAdvName(name, sizeof(name), mac);

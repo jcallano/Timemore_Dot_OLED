@@ -255,6 +255,29 @@ char savedTimemoreMac[20]        = {0};
 uint8_t savedTimemoreAddrType    = 0;
 bool hasSavedMac                 = false;
 
+// Báscula: una sola por workflow. La Timemore Dot o una BooKoo Mini (protocolo oficial 0x0FFE, ver
+// 50_ble_scale.ino). La Mini se conecta directo a la Wendougee, así que con ella el puente BooKoo sobra:
+// con el puente encendido solo se acepta la Dot.
+static constexpr uint8_t SCALE_PREF_AUTO   = 0;   // la primera que aparezca
+static constexpr uint8_t SCALE_PREF_DOT    = 1;
+static constexpr uint8_t SCALE_PREF_BOOKOO = 2;
+static constexpr uint8_t SCALE_KIND_DOT    = 1;
+static constexpr uint8_t SCALE_KIND_BOOKOO = 2;
+static const char* NVS_KEY_BK_MAC  = "bk_mac";    // MAC de la BooKoo vinculada (mismo namespace que la Dot)
+static const char* NVS_KEY_BK_TYPE = "bk_type";
+uint8_t scalePref                = SCALE_PREF_AUTO;   // NVS "sc_pref" (namespace de los pour-overs)
+volatile uint8_t candidateKind   = SCALE_KIND_DOT;    // tipo de la candidata del escaneo
+volatile uint8_t connectedScaleKind = SCALE_KIND_DOT; // tipo de la báscula conectada (o conectándose)
+char savedBookooMac[20]          = {0};
+uint8_t savedBookooAddrType      = 0;
+bool hasSavedBookoo              = false;
+uint8_t pendingSaveKind          = SCALE_KIND_DOT;
+// Cronómetro propio de la Mini: si avanza sin que se lo pidamos, no está en el modo de solo peso
+// (en el automático se tara sola). Se avisa en la barra de estado.
+volatile uint32_t bookooScaleTimerMs     = 0;
+volatile unsigned long bookooTimerMovedMs = 0;
+volatile uint32_t bookooBadXorFrames     = 0;
+
 // Estado de escaneo y conexión BLE Central
 volatile bool candidateFound     = false;
 char candidateMac[20]            = {0};
@@ -315,6 +338,9 @@ volatile float currentWeightGrams        = 0.0f;
 volatile float scaleNativeFlowGps        = 0.0f;
 volatile uint8_t scaleBatteryPct         = 0;
 volatile uint8_t scaleBatteryBars        = 0;
+volatile uint8_t dotBattRaw[6]           = {0};   // diagnóstico: payload de la última trama 0x05 de la Dot
+volatile uint8_t dotBattRawLen           = 0;
+volatile uint32_t dotBattFrames          = 0;
 volatile bool scaleBatteryValid          = false;
 unsigned long pendingBatteryQueryAtMs    = 0;
 volatile uint32_t packetsRxCount         = 0;
@@ -395,6 +421,7 @@ unsigned long bootLastReleaseMs          = 0;
 
 // Ventana máxima entre clics consecutivos para detectar Single / Double / Triple Click
 static constexpr unsigned long MULTI_CLICK_GAP_MS = 280UL;
+static constexpr unsigned long LONG_PRESS_MS      = 600UL;   // pulsación larga: cambiar de vista
 
 // Vistas de la pantalla principal.
 // Pour-over (se cambian con 1 clic; el giro avanza los pasos):
@@ -418,7 +445,7 @@ enum class UiState : uint8_t { Main, Menu, MenuEdit, PourViewer, TdsMeasure, Tas
 UiState uiState                          = UiState::Main;
 
 // Modo de preparación (Menú -> 1. Modo). Se guarda en la NVS.
-enum class BrewMode : uint8_t { PourOver = 0, Espresso = 1 };
+enum class BrewMode : uint8_t { PourOver = 0, Espresso = 1, AeroPress = 2 };
 BrewMode brewMode                        = BrewMode::PourOver;
 
 // Menú interactivo controlado con el Encoder (se abre con 3 clics en ENC_SW). Sus opciones dependen del
@@ -426,9 +453,10 @@ BrewMode brewMode                        = BrewMode::PourOver;
 enum MenuItemId : uint8_t {
   MI_MODE, MI_HISTORY, MI_DOSE, MI_RATIO, MI_TARGET_TIME,
   MI_BRIGHT, MI_BRIDGE, MI_RELINK, MI_UPDATE, MI_SLEEP, MI_EXIT, MI_TDS,
-  MI_GRIND, MI_BAG, MI_GRIND_DIR, MI_PROFILE, MI_LANG
+  MI_GRIND, MI_BAG, MI_GRIND_DIR, MI_PROFILE, MI_LANG, MI_SCALE, MI_CLEAR_HIST, MI_RESET_TASTE,
+  MI_NEW_BEANS, MI_CLEAR_RET
 };
-static constexpr uint8_t MENU_MAX_ITEMS  = 18;
+static constexpr uint8_t MENU_MAX_ITEMS  = 23;
 int8_t menuSelectedIndex                 = 0;
 
 // Parámetros de barista configurables desde el Encoder
@@ -494,6 +522,8 @@ struct PourOverRecord {
   // Ocupa un byte del relleno final: sizeof no cambia (272) y los registros antiguos de la NVS, que se
   // guardaron con memset a 0, se leen como "sin bloom".
   uint8_t hasBloom;
+  // 0 = pour-over (V60), 1 = AeroPress. Usa otro byte del relleno: sizeof sigue en 272 y los antiguos son 0.
+  uint8_t method;
 };
 static_assert(sizeof(PourOverRecord) == 272, "PourOverRecord cambió de tamaño: invalidaría el historial guardado en la NVS");
 
@@ -569,9 +599,20 @@ enum class R2State : uint8_t { Off, Scanning, Connecting, Ready, Measuring, Fail
 // Pour-over guiado (41_guia.ino): los pasos avanzan GIRANDO el encoder, nunca por el peso (el montaje se
 // toca sin querer). Tara en dos capas: server y V60. Antes, los granos (vaso dosificador); tras el V60, el
 // café molido. Beans y Ground van al final para no cambiar el número de los pasos en las trazas guardadas:
-// el orden real es Ready, Beans, Server, Dripper, Ground, Bloom, Brew, Drawdown, Yield, Summary.
-enum class GuideStep : uint8_t { Ready, Server, Dripper, Bloom, Brew, Drawdown, Yield, Summary, Beans, Ground };
+// el orden real es Ready, Cup, Beans, Server, Dripper, Ground, Bloom, Brew, Drawdown, Yield, Summary.
+enum class GuideStep : uint8_t { Ready, Server, Dripper, Bloom, Brew, Drawdown, Yield, Summary, Beans, Ground, Cup };
 GuideStep guideStep                      = GuideStep::Ready;
+// Espresso guiado en máquina manual (48_guia_espresso.ino); con el puente BooKoo y la cafetera conectada
+// manda la cafetera y no se usa
+// AeroPress guiado (mismo motor, 48_guia_espresso.ino): los pasos de la dosis son los del espresso
+enum class EspStep : uint8_t { Recipe, DoserCup, Beans, GrinderCup, Ground, Puck, Cup, Shot, Summary,
+                               AeroCup, AeroBrewer, AeroWater, AeroSteep, AeroPlunge, AeroYield, AeroSummary };
+EspStep espStep                          = EspStep::Recipe;
+float aeroDoseGrams                      = 15.0f;
+float aeroRatio                          = 15.0f;  // agua = dosis x ratio
+uint16_t aeroSteepSec                    = 120;    // infusión hasta prensar, desde el primer agua
+uint8_t aeroTempC                        = 90;
+bool aeroInverted                        = false;
 pourseg::Segmenter pourSegmenter;                 // vertidos y toques de la tetera (src/pour_segmenter)
 float pourRatio                          = 16.0f; // receta: agua objetivo = dosis x ratio
 float bloomFactor                        = 2.0f;  // agua del bloom de referencia = dosis x factor
@@ -587,6 +628,8 @@ static constexpr uint8_t WATER_TEMP_MAX  = 100;
 // muestras, como antes) y el agua total marcada al acabar de verter (< 0 = la del último peso)
 int8_t recordBloomOverride               = -1;
 float recordWaterOverride                = -1.0f;
+float recordDoseOverride                 = -1.0f;  // AeroPress: la dosis de esta preparación
+uint8_t recordMethod                     = 0;      // método del registro que se guarda (PourOverRecord.method)
 
 // Tiempos del pour-over guiado, por registro (el PourOverRecord de 272 B no tiene sitio: tabla aparte en
 // la NVS, unida por el id, como BrewExtra)

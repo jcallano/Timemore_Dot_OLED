@@ -17,6 +17,11 @@
 // Definidas en pestañas posteriores
 void registerUserOrScaleActivity();
 void recordBrewContext(bool shot, uint16_t id);
+float espgDoseGrams();
+void espgOnShotStored(bool saved);
+void espgReset();
+uint32_t guideStableForMs();
+void setTareOffset(float offset);
 
 static constexpr uint8_t  MAX_SAVED_SHOTS       = 10;
 static constexpr uint8_t  SHOT_GRAPH_POINTS     = 60;     // 2 px por punto en la OLED
@@ -58,7 +63,27 @@ static unsigned long shotSettleUntilMs = 0;
 static float shotPeakFlow              = 0.0f;
 static bool espArmed                   = false;  // arranque con la primera gota armado por una tara (2 clics)
 
-float espressoTargetGrams() { return espDoseGrams * espRatio; }
+static unsigned long espCandMs         = 0;      // primera gota candidata (el caudal tiene que sostenerse)
+static constexpr uint32_t SHOT_START_SUSTAIN_MS = 1000;  // caudal sostenido que arranca el shot (no una gota)
+static constexpr float    SHOT_OBJECT_G         = 4.0f;  // tanto peso antes de 1 s no es café: es un objeto
+static constexpr float    SHOT_JUMP_G           = 3.0f;  // salto entre lecturas que no puede ser café (taza, mano)
+
+// Peso protegido del shot: un salto brusco (quitar la taza, apoyar la mano) no es café. Mientras dura se
+// usa el último peso bueno; al volver la taza sigue desde ahí.
+static float shotGoodW                 = 0.0f;
+static bool shotDisturbed              = false;
+static unsigned long shotDisturbEndMs  = 0;
+bool espressoDisturbed() { return shotDisturbed && shotPhase != ShotPhase::Idle; }
+float espShotWeight() {
+  return (shotPhase != ShotPhase::Idle && shotDisturbed) ? shotGoodW : currentWeightGrams;
+}
+
+// Dosis de este shot: la pesada en el espresso guiado o la de la receta
+float espShotDoseGrams() {
+  const float d = espgDoseGrams();
+  return d > 0.1f ? d : espDoseGrams;
+}
+float espressoTargetGrams() { return espShotDoseGrams() * espRatio; }
 bool espressoArmed() { return espArmed; }
 
 // Peso al que conviene cortar: objetivo menos lo que suele caer después (aprendido de los shots)
@@ -75,7 +100,8 @@ float espressoCutGrams() {
 void loadEspressoSettingsAndShots() {
   Preferences p;
   p.begin(NVS_POUR_NAMESPACE, true);
-  brewMode          = (p.getUChar("mode", 0) == 1) ? BrewMode::Espresso : BrewMode::PourOver;
+  const uint8_t m   = p.getUChar("mode", 0);
+  brewMode          = (m == 1) ? BrewMode::Espresso : (m == 2 ? BrewMode::AeroPress : BrewMode::PourOver);
   espDoseGrams      = p.getFloat("esp_dose", 18.0f);
   espRatio          = p.getFloat("esp_ratio", 2.0f);
   espTargetSec      = p.getUChar("esp_tsec", 28);
@@ -119,15 +145,40 @@ void loadEspressoSettingsAndShots() {
                 espressoTargetGrams(), espTargetSec, savedShotsCount);
 }
 
+void clearBrewExtras(bool shot);   // 46_extraccion.ino
+
+// Menú -> Borrar historial (espresso): fuera los shots y sus datos; los números siguen
+void clearShotHistory() {
+  Preferences s;
+  s.begin(NVS_SHOT_NAMESPACE, false);
+  for (uint8_t slot = 0; slot < MAX_SAVED_SHOTS; slot++) {
+    char key[8];
+    snprintf(key, sizeof(key), "s_%u", slot);
+    s.remove(key);
+  }
+  s.end();
+  memset(savedShots, 0, sizeof(savedShots));
+  savedShotsCount = 0;
+  clearBrewExtras(true);
+  Serial.println("[SHOT-NVS] Historial de shots borrado.");
+}
+
 void saveEspressoSettings() {
   Preferences p;
   p.begin(NVS_POUR_NAMESPACE, false);
-  p.putUChar("mode", brewMode == BrewMode::Espresso ? 1 : 0);
+  p.putUChar("mode", static_cast<uint8_t>(brewMode));
   p.putFloat("esp_dose", espDoseGrams);
   p.putFloat("esp_ratio", espRatio);
   p.putUChar("esp_tsec", espTargetSec);
   p.putFloat("esp_reb", espRebaseAvgGrams);
   p.end();
+}
+
+// Menú -> Modo: pour-over -> espresso -> AeroPress -> pour-over
+BrewMode nextBrewMode() {
+  if (brewMode == BrewMode::PourOver) return BrewMode::Espresso;
+  if (brewMode == BrewMode::Espresso) return BrewMode::AeroPress;
+  return BrewMode::PourOver;
 }
 
 void setBrewMode(BrewMode m) {
@@ -141,18 +192,20 @@ void setBrewMode(BrewMode m) {
   espArmed           = false;
   resetLivePourRecording();
   currentScreenView  = 0;   // las vistas no son las mismas en los dos modos
+  espgReset();
   saveEspressoSettings();
-  Serial.printf("[MODO] %s\n", m == BrewMode::Espresso ? "ESPRESSO" : "POUR-OVER");
+  Serial.printf("[MODO] %s\n", m == BrewMode::Espresso ? "ESPRESSO" : (m == BrewMode::AeroPress ? "AEROPRESS" : "POUR-OVER"));
 }
 
 // ---------------------------------------------------------------------------
 // Guardado del shot
 // ---------------------------------------------------------------------------
-static void storeShotRecord(bool persistToNvs) {
+static bool storeShotRecord(bool persistToNvs) {
   const unsigned long durMs = timerAccumulatedMs;
-  if (durMs < 3000UL || currentWeightGrams < 1.0f || liveSampleCount < 2) {
+  const float yieldW        = espShotWeight();   // con la taza fuera, el último peso bueno
+  if (durMs < 3000UL || yieldW < 1.0f || liveSampleCount < 2) {
     Serial.println("[SHOT] Demasiado corto o sin peso: no se guarda.");
-    return;
+    return false;
   }
   uint8_t targetIdx = savedShotsCount;
   if (targetIdx >= MAX_SAVED_SHOTS) {
@@ -167,8 +220,8 @@ static void storeShotRecord(bool persistToNvs) {
   r.shotId       = nextShotId++;
   r.timeDs       = static_cast<uint16_t>(durMs / 100UL);
   r.targetSec    = espTargetSec;
-  r.doseGrams    = espDoseGrams;
-  r.yieldGrams   = currentWeightGrams;
+  r.doseGrams    = espShotDoseGrams();
+  r.yieldGrams   = yieldW;
   r.targetGrams  = espressoTargetGrams();
   r.weightAtStop = shotWeightAtStop;
   if (shotByMachine)   r.flags |= SHOT_FLAG_MACHINE;
@@ -194,7 +247,7 @@ static void storeShotRecord(bool persistToNvs) {
   }
 
   // Aprender el rebase de los cortes manuales y de la cafetera (no de los que terminan solos)
-  if (!shotAutoStopped && shotWeightAtStop > 1.0f) {
+  if (!shotAutoStopped && shotWeightAtStop > 1.0f && !demoLiveActive) {   // no de la báscula simulada
     float reb = r.yieldGrams - shotWeightAtStop;
     if (reb >= 0.0f && reb < 8.0f) espRebaseAvgGrams = 0.7f * espRebaseAvgGrams + 0.3f * reb;
   }
@@ -221,6 +274,7 @@ static void storeShotRecord(bool persistToNvs) {
                 r.doseGrams > 0.1f ? r.yieldGrams / r.doseGrams : 0.0f, r.timeDs / 10.0f,
                 (r.flags & SHOT_FLAG_PI_KNOWN) ? "" : "? ", r.piDs / 10.0f, r.yieldGrams - r.weightAtStop,
                 shotByMachine ? "corte cafetera" : (shotAutoStopped ? "fin automatico" : "corte manual"));
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +296,10 @@ static void shotBegin(unsigned long now, bool piKnown, bool byMachine) {
   shotWeightAtStop   = 0.0f;
   shotPeakFlow       = 0.0f;
   shotLastSampleMs   = 0;
+  shotGoodW          = 0.0f;
+  shotDisturbed      = false;
+  shotDisturbEndMs   = 0;
+  espCandMs          = 0;
   pourSavedBannerUntilMs = 0;
   uiNeedsImmediateRedraw = true;
   Serial.printf("[SHOT] Inicio (%s).\n", byMachine ? "cafetera" : (piKnown ? "clic" : "primera gota"));
@@ -256,7 +314,7 @@ static void shotEnd(unsigned long stopAtMs, bool autoStopped) {
     timerRunning = false;
   }
   shotAutoStopped   = autoStopped;
-  shotWeightAtStop  = currentWeightGrams;
+  shotWeightAtStop  = espShotWeight();
   shotPhase         = ShotPhase::Settling;
   shotSettleUntilMs = millis() + (autoStopped ? 300UL : SHOT_SETTLE_MS);
   uiNeedsImmediateRedraw = true;
@@ -267,12 +325,32 @@ void espressoCancelShot() {
   shotPhase    = ShotPhase::Idle;
   bannerIsShot = false;
   espArmed     = true;
+  espCandMs    = 0;
+}
+
+// Armar el shot sin tocar la tara (el espresso guiado ya taró con la taza)
+// Desarmar el arranque por primera gota (volver atrás desde el Shot)
+void espressoDisarm() {
+  espArmed  = false;
+  espCandMs = 0;
+}
+
+void espressoArmShot() {
+  timerRunning       = false;
+  timerAccumulatedMs = 0;
+  resetLivePourRecording();
+  espressoCancelShot();
 }
 
 // 1 clic en la pantalla de pesaje en modo espresso
 void espressoClick() {
   unsigned long now = millis();
   if (shotPhase == ShotPhase::Idle) {
+    // Arranque con la taza sin tarar (o algo encima): el peso quieto que hay no es café, se tara antes
+    if (fabsf(currentWeightGrams) >= 3.0f && guideStableForMs() >= 500) {
+      Serial.printf("[SHOT] %.1f g sobre la bascula al arrancar: tara.\n", currentWeightGrams);
+      setTareOffset(rawWeightGrams);
+    }
     shotBegin(now, true, false);
   } else if (shotPhase == ShotPhase::Running) {
     shotEnd(now, false);
@@ -289,20 +367,61 @@ void espressoMachineShotStop() {
   if (shotPhase == ShotPhase::Running) shotEnd(millis(), false);
 }
 
+// Peso del shot entre lecturas: detecta saltos que no son café (la taza fuera, una mano, un golpe)
+static void trackShotDisturbance(unsigned long now) {
+  const float wr = currentWeightGrams;
+  if (!shotDisturbed) {
+    if (fabsf(wr - shotGoodW) > SHOT_JUMP_G) {
+      shotDisturbed = true;
+      uiNeedsImmediateRedraw = true;
+      Serial.printf("[SHOT] Salto de peso (%.1f -> %.1f g): no es cafe, se congela.\n", shotGoodW, wr);
+    } else {
+      shotGoodW = wr;
+    }
+  } else if (fabsf(wr - shotGoodW) <= SHOT_JUMP_G) {
+    shotDisturbed    = false;
+    shotDisturbEndMs = now;
+    uiNeedsImmediateRedraw = true;
+    Serial.printf("[SHOT] Peso de vuelta (%.1f g): sigue el shot.\n", wr);
+  } else if (wr >= 0.5f && guideStableForMs() >= 2500) {
+    // La taza volvió con otro peso (cayó café fuera, o es otra taza): se acepta el nuevo
+    shotGoodW        = wr;
+    shotDisturbed    = false;
+    shotDisturbEndMs = now;
+    uiNeedsImmediateRedraw = true;
+    Serial.printf("[SHOT] Peso nuevo aceptado: %.1f g.\n", wr);
+  }
+}
+
 // Llamada desde updateFlowAndAutoTimer() (40_brew.ino)
 void serviceEspressoShot(unsigned long now) {
-  const float w    = currentWeightGrams;
-  const float flow = currentFlowRateGps;
-
   if (shotPhase == ShotPhase::Idle) {
-    // Sin clic: arranca solo con la primera gota (en modo espresso, tras una tara y sin la cafetera mandando)
+    const float w    = currentWeightGrams;
+    const float flow = currentFlowRateGps;
+    // Sin clic: arranca solo con la primera gota (en modo espresso, tras una tara y sin la cafetera
+    // mandando). Pide caudal sostenido 1 s: una gota suelta del grupo o de la purga no arranca. Mucho
+    // peso de golpe antes de eso no es café (la taza puesta tras tarar, el golpe del portafiltro): se tara.
     if (brewMode == BrewMode::Espresso && espArmed && !bookooMachineConnected && !tareSettlingActive &&
-        w >= 0.5f && flow >= 0.3f && lastWeightStepChangeMs > lastTareCommandMs &&
         (now - lastTareCommandMs) >= 250UL && pourSavedBannerUntilMs < now) {
-      shotBegin(now, false, false);
+      if (w >= SHOT_OBJECT_G || w <= -SHOT_OBJECT_G) {
+        espCandMs = 0;
+        if (guideStableForMs() >= 700) {
+          Serial.printf("[SHOT] %.1f g de golpe: es un objeto, no cafe. Tara y sigue armado.\n", w);
+          setTareOffset(rawWeightGrams);
+        }
+      } else if (w >= 0.3f && flow >= 0.2f && lastWeightStepChangeMs > lastTareCommandMs) {
+        if (espCandMs == 0) espCandMs = now;
+        else if ((now - espCandMs) >= SHOT_START_SUSTAIN_MS && w >= 0.8f) shotBegin(espCandMs, false, false);
+      } else if (w < 0.2f || (espCandMs != 0 && (now - lastWeightStepChangeMs) >= 1500UL)) {
+        espCandMs = 0;   // fue una gota suelta
+      }
     }
     return;
   }
+
+  trackShotDisturbance(now);
+  const float w    = espShotWeight();
+  const float flow = shotDisturbed ? 0.0f : currentFlowRateGps;
 
   if (shotPhase == ShotPhase::Running) {
     if (shotFirstDropMs == 0 && w >= SHOT_FIRST_DROP_G) {
@@ -319,10 +438,10 @@ void serviceEspressoShot(unsigned long now) {
       }
     }
     // Fin solo: tras la primera gota, 4 s sin que suba el peso (la cafetera ya no echa café).
-    // Con la cafetera conectada manda ella.
+    // Con la cafetera conectada manda ella. Con el peso alterado (taza fuera) no se termina solo.
     const unsigned long lastStep = lastWeightStepChangeMs;
-    if (!shotByMachine && shotFirstDropMs != 0 && w >= 3.0f && lastStep > shotFirstDropMs &&
-        (now - lastStep) >= SHOT_FLOW_END_MS) {
+    if (!shotByMachine && !shotDisturbed && shotFirstDropMs != 0 && w >= 3.0f && lastStep > shotFirstDropMs &&
+        (now - lastStep) >= SHOT_FLOW_END_MS && (now - shotDisturbEndMs) >= SHOT_FLOW_END_MS) {
       shotEnd(lastStep, true);
     } else if ((now - shotStartMs) >= SHOT_MAX_MS) {
       shotEnd(now, false);
@@ -332,8 +451,9 @@ void serviceEspressoShot(unsigned long now) {
 
   // Settling: guardar tras medir el goteo
   if ((long)(now - shotSettleUntilMs) >= 0) {
+    const bool saved = storeShotRecord(!demoLiveActive);   // (antes de Idle: usa el peso protegido)
     shotPhase = ShotPhase::Idle;
-    storeShotRecord(!demoLiveActive);
+    espgOnShotStored(saved);
   }
 }
 
@@ -344,7 +464,7 @@ void serviceEspressoShot(unsigned long now) {
 // goteo final. El peso simulado entra en la cola de muestras a 10 Hz en lugar del de la Dot. El shot se
 // guarda solo en RAM; al acabar se restauran el modo, el número del siguiente shot y el goteo aprendido.
 // ----------------------------------------------------------------------------
-void tareAndResetStopwatch();
+void executeTimemoreTare();
 
 static bool demoEspRunning          = false;
 static uint8_t demoEspStage         = 0;     // 0 tara, 1 preinfusión, 2 flujo, 3 goteo
@@ -369,7 +489,9 @@ void startDemoEspresso() {
   if (weightQueue != nullptr) xQueueReset(weightQueue);
   demoLiveActive     = true;
   demoEspRunning     = true;
-  tareAndResetStopwatch();                   // "2 clics": tara y arranque armado
+  executeTimemoreTare();                     // taza tarada y shot armado (como el paso Taza del guiado)
+  espressoArmShot();
+  espStep            = EspStep::Shot;
   demoEspStartMs     = millis();
   demoEspLastMs      = 0;
   registerUserOrScaleActivity();
@@ -406,6 +528,7 @@ void serviceDemoEspresso() {
       brewMode           = demoEspSavedMode;
       nextShotId         = demoEspSavedNextId;
       espRebaseAvgGrams  = demoEspSavedRebase;
+      espStep            = EspStep::Recipe;
       Serial.println("[DEMO] Fin del espresso de demostracion.");
       return;
     }

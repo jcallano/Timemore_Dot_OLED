@@ -102,6 +102,8 @@ ParseResult parsePayload(const uint8_t* data, size_t len) {
         r.hasWeight = true;
       } else if (cmd == 0x05 && payloadLen >= 1) {
         // Batería (sección 5.3 del protocolo v1.0.3): A5 5A [01|02] 05 00 02 [Barras] [Porcentaje] [CRC]
+        r.batteryRawLen = static_cast<uint8_t>(payloadLen > 6 ? 6 : payloadLen);
+        for (uint8_t k = 0; k < r.batteryRawLen; k++) r.batteryRaw[k] = data[offset + 6 + k];
         uint8_t b0   = data[offset + 6];
         uint8_t b1   = (payloadLen >= 2) ? data[offset + 7] : b0;
         uint8_t bars = (payloadLen >= 2) ? b0 : 0;

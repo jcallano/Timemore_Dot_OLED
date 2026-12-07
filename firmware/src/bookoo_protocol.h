@@ -18,7 +18,31 @@ enum : uint8_t {
   CMD_TIMER_RESET = 0x06,
   CMD_TARE_START  = 0x07,
   CMD_SMOOTHING   = 0x08,
+  // Solo del lado cliente (lo que mandamos nosotros a una BooKoo Mini real)
+  CMD_BEEP        = 0x02,   // d2 = volumen 0..5 (0 = silencio)
+  CMD_AUTO_OFF    = 0x03,   // d2 = minutos hasta apagarse (5..30)
+  CMD_SHUTDOWN    = 0x15,   // desde el firmware V1.4.3
+  CMD_KEEP_AWAKE  = 0x25,   // reinicia la cuenta del auto-apagado (desde V1.4.3)
 };
+
+// Trama de telemetría 03 0B recibida de una BooKoo real (lado cliente). Referencia:
+// BooKooCode/OpenSource bookoo_mini_scale/protocols.md
+struct WeightFrame {
+  bool valid            = false;  // cabecera 03 0B y 20 bytes
+  bool xorOk            = false;
+  uint32_t timerMs      = 0;      // cronómetro propio de la báscula
+  float grams           = 0.0f;
+  float flowGps         = 0.0f;
+  uint8_t batteryPct    = 0;
+  uint16_t standbyMin10 = 0;      // minutos hasta el auto-apagado × 10
+  uint8_t beepLevel     = 0;
+  uint8_t smoothing     = 0;
+};
+
+WeightFrame parseWeightFrame(const uint8_t* data, size_t len);
+
+// Comando 03 0A cmd d1 d2 xor (6 bytes). Devuelve 6.
+size_t buildCommand(uint8_t* out, uint8_t cmd, uint8_t d1, uint8_t d2);
 
 struct Command {
   bool valid    = false;  // cabecera 03 0A y al menos 3 bytes

@@ -192,10 +192,20 @@ static void shareAppendEnvelope(String& o, const PourOverRecord& r) {
   };
   add("Timemore Dot OLED #%u", r.pourId);
   if (hasTds) add(" | TDS %.2f %% | EY %.1f %%%s", tdsV, ey, eyEst ? TR(" (bebida estimada)", " (estimated beverage)") : "");
-  if (r.hasBloom && gt && gt->bloomWaterX10) add(" | bloom %.0f g", gt->bloomWaterX10 / 10.0f);
-  else if (r.hasBloom)                         add(" | bloom");
-  if (r.hasBloom) add(TR(" + %u vertidos", " + %u pours"), (unsigned)(r.poursCount - 1));
-  else            add(TR(" | %u vertidos", " | %u pours"), (unsigned)r.poursCount);
+  if (r.method == 1) {
+    // AeroPress: pourEndDs = fin de la infusión (empieza a prensar); taps = 1 si fue invertida
+    add(" | AeroPress%s", (gt && gt->taps) ? TR(" invertida", " inverted") : "");
+    if (gt && gt->pourEndDs) {
+      add(TR(" | infusion %.0f s", " | steep %.0f s"), gt->pourEndDs / 10.0f);
+      if (r.durationSec * 10U > gt->pourEndDs)
+        add(TR(" | prensado %.0f s", " | press %.0f s"), r.durationSec - gt->pourEndDs / 10.0f);
+    }
+  } else {
+    if (r.hasBloom && gt && gt->bloomWaterX10) add(" | bloom %.0f g", gt->bloomWaterX10 / 10.0f);
+    else if (r.hasBloom)                         add(" | bloom");
+    if (r.hasBloom) add(TR(" + %u vertidos", " + %u pours"), (unsigned)(r.poursCount - 1));
+    else            add(TR(" | %u vertidos", " | %u pours"), (unsigned)r.poursCount);
+  }
   if (gt && gt->taps) add(TR(" (%u toques descartados)", " (%u taps ignored)"), (unsigned)gt->taps);
   add(TR(" | caudal medio %.1f g/s, max %.1f g/s", " | flow avg %.1f g/s, max %.1f g/s"), r.avgFlowGps, r.peakFlowGps);
   if (gt && gt->beansX10) {
@@ -204,7 +214,7 @@ static void shareAppendEnvelope(String& o, const PourOverRecord& r) {
                            (static_cast<int>(gt->beansX10) - static_cast<int>(gt->groundX10)) / 10.0f);
   }
   if (!bevMeasured) add(TR(" | bebida estimada", " | beverage estimated"));
-  if (ex && ex->bagId) add(TR(" | bolsa #%u", " | bag #%u"), (unsigned)ex->bagId);
+  if (ex && ex->bagId) add(TR(" | bolsa #%u", " | bag #%u"), (unsigned)(ex->bagId % 100));
   if (hasTaste) {
     static const char* AB_ES[] = {"muy agrio", "agrio", "equilibrado", "amargo", "muy amargo"};
     static const char* AB_EN[] = {"very sour", "sour", "balanced", "bitter", "very bitter"};
@@ -223,7 +233,8 @@ static void shareAppendEnvelope(String& o, const PourOverRecord& r) {
   o += F(",\"ratio\":");                       jsonNum(o, r.finalRatio > 0 ? r.finalRatio : 0.0f, 1);
   if (gt && gt->waterTempC) { o += F(",\"temperature\":"); o += String(gt->waterTempC); }
   if (grind >= 0.0f) { o += F(",\"grindSize\":"); char g[12]; snprintf(g, sizeof(g), "%.1f", grind); jsonStr(o, g); }
-  o += F(",\"preparationMethod\":\"V60\",\"preparationType\":\"V60\"");
+  if (r.method == 1) o += F(",\"preparationMethod\":\"AeroPress\",\"preparationType\":\"AeroPress\"");
+  else               o += F(",\"preparationMethod\":\"V60\",\"preparationType\":\"V60\"");
   if (r.hasBloom && gt && gt->bloomEndDs) { o += F(",\"bloomTime\":"); jsonNum(o, gt->bloomEndDs / 10.0f, 1); }
   o += F(",\"note\":");                        jsonStr(o, note);
   o += F("},\"flow\":{\"fidelity\":\"downsampled\",\"t\":[");              o += fl.t;

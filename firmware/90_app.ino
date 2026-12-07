@@ -39,6 +39,7 @@ void setup() {
 
   initPsramAndLoadPours();
   loadEspressoSettingsAndShots();   // modo, receta de espresso e historial de shots
+  loadEspGuide();                   // espresso guiado: pesos de los vasos y retenciones
   loadBrewExtras();                 // TDS y bebida de cada registro
   loadGuideTimings();               // pour-over guiado: receta (ratio, bloom) y tiempos de cada registro
   traceInit();                      // trazas a 10 Hz en la flash (LittleFS)
@@ -110,8 +111,8 @@ void loop() {
       pendingScaleSave = false;
     } else if (weightPacketsRx > 0) {
       pendingScaleSave = false;
-      saveScaleToNVS(pendingSaveMac, pendingSaveAddrType);
-    } else if (!isSavedScaleMac(pendingSaveMac) &&
+      saveScaleToNVS(pendingSaveMac, pendingSaveAddrType, pendingSaveKind);
+    } else if (!isAnySavedScaleMac(pendingSaveMac) &&
                (uint32_t)(millis() - scaleConnectedAtMs) >= NEW_SCALE_PROOF_MS) {
       pendingScaleSave = false;
       Serial.printf("[BLE] %s no envia peso en %lu s -> desconectando.\n",
@@ -241,9 +242,10 @@ void loop() {
       connLat    = pScaleClient->getConnInfo().getConnLatency();
     }
     if (localBattSensorPresent) {
-      Serial.printf("[STATUS] Dot=%s (%s) | Peso=%+6.1fg | Flow=%4.1fg/s (Dot:%4.1f) | BatDot=%u%% | BatHW107=%.2fV (%u%%%s) | BLE=%.1fms/lat%u | Rx=%lu\n",
+      Serial.printf("[STATUS] %s=%s (%s) | Peso=%+6.1fg | Flow=%4.1fg/s (bascula:%4.1f) | BatBasc=%u%% | BatHW107=%.2fV (%u%%%s) | BLE=%.1fms/lat%u | Rx=%lu\n",
+                    connectedScaleKind == SCALE_KIND_BOOKOO ? "Mini" : "Dot",
                     scaleConnected ? "CONECTADA" : "BUSCANDO",
-                    hasSavedMac ? savedTimemoreMac : "Auto",
+                    connectedScaleKind == SCALE_KIND_BOOKOO ? (hasSavedBookoo ? savedBookooMac : "Auto") : (hasSavedMac ? savedTimemoreMac : "Auto"),
                     currentWeightGrams,
                     currentFlowRateGps,
                     scaleNativeFlowGps,
@@ -255,9 +257,10 @@ void loop() {
                     connLat,
                     (unsigned long)packetsRxCount);
     } else {
-      Serial.printf("[STATUS] Dot=%s (%s) | Peso=%+6.1fg | Flow=%4.1fg/s (Dot:%4.1f) | BatDot=%u%% | BLE=%.1fms/lat%u | Rx=%lu\n",
+      Serial.printf("[STATUS] %s=%s (%s) | Peso=%+6.1fg | Flow=%4.1fg/s (bascula:%4.1f) | BatBasc=%u%% | BLE=%.1fms/lat%u | Rx=%lu\n",
+                    connectedScaleKind == SCALE_KIND_BOOKOO ? "Mini" : "Dot",
                     scaleConnected ? "CONECTADA" : "BUSCANDO",
-                    hasSavedMac ? savedTimemoreMac : "Auto",
+                    connectedScaleKind == SCALE_KIND_BOOKOO ? (hasSavedBookoo ? savedBookooMac : "Auto") : (hasSavedMac ? savedTimemoreMac : "Auto"),
                     currentWeightGrams,
                     currentFlowRateGps,
                     scaleNativeFlowGps,
@@ -276,6 +279,11 @@ void loop() {
       Serial.printf("[LINK] MTU=%u | tramas juntadas %lu/%lu | ultima sonda %lu ms\n",
                     (unsigned)scaleLinkMtu, (unsigned long)multiFramePackets,
                     (unsigned long)openScalePackets, (unsigned long)queueProbeLastMs);
+      if (connectedScaleKind == SCALE_KIND_DOT && dotBattRawLen > 0) {
+        Serial.printf("[BATDOT] tramas 0x05=%lu | payload(%u):", (unsigned long)dotBattFrames, (unsigned)dotBattRawLen);
+        for (uint8_t k = 0; k < dotBattRawLen; k++) Serial.printf(" %02X(%u)", dotBattRaw[k], dotBattRaw[k]);
+        Serial.printf(" -> %u%%\n", scaleBatteryPct);
+      }
     }
     // Diagnóstico (los mensajes del arranque se pierden mientras el USB se reconecta tras un reset)
     Serial.printf("[STATUS] Divisor bat: %s (pd=%lu mV, pu=%lu mV, %.2f V) | Peticiones intervalo Dot: %lu (ultima %u..%u lat %u)\n",
