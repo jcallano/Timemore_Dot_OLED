@@ -1,5 +1,27 @@
 # Caja del display Timemore Dot
 
+## v3 (en diseño, 14/12/2026)
+
+| Frente | Interior |
+| :---: | :---: |
+| <img src="renders/v3_frente.png" width="400" alt="Caja v3: cuña con aristas redondeadas, mando a la izquierda y OLED a la derecha"> | <img src="renders/v3_interior.png" width="400" alt="Interior de la v3: UPS con la 18650, ESP32, MAX31865 bajo la OLED, placa de rieles y GX16"> |
+
+La misma cuña, más grande (**160 × 108 mm, 36 mm de alto delante y 86 mm detrás**; la v2 medía 124 × 78 × 64) y con todas las aristas redondeadas (R5). La genera [`caja_v3.py`](caja_v3.py), que exporta las piezas y comprueba los choques con los componentes.
+
+- **Piezas:** `Carcasa.stl` (paredes y panel), `Base.stl` (suelo con los soportes) y los dos pisadores de la OLED. La base se atornilla desde abajo con 6 tornillos M3 × 10 a insertos M3 × 5 × Ø4,2 de la carcasa.
+- **Panel:** igual que la v2: mando a la izquierda y OLED 2,42" a la derecha, con sus pisadores y 4 insertos M2.5.
+- **UPS JL-1P con la 18650** (sustituye al portapilas y al TP4056): 4 torretas de 23 mm con inserto M2.5. Su USB-C de carga sale por la pared trasera.
+- **WeAct ESP32-S3-A:** detrás a la derecha, a 22 mm del suelo con los dupont hacia abajo; bastidor, horquilla y dos ganchos como en la v2. Sus USB-C salen por el lateral derecho.
+- **MAX31865** (25,4 × 27,9 mm): bajo la OLED, en dos torres de 10 mm (M2.5 rosca chapa) y un nervio bajo el borde de los pines, con las borneras hacia atrás.
+- **Placa de rieles de 30 × 30 mm** (3,3 V y GND): detrás a la izquierda, en 4 postes de 8 mm (M2 rosca chapa).
+- **Trasera:** GX16 de 3 pines para la PT100, interruptor MTS-103 y USB-C del UPS.
+
+**Medir antes de imprimir:** los agujeros de la placa de rieles (`RAILS_HOLE_IN`, ahora 2,5 mm del borde) y que el MAX31865 tenga los agujeros donde el de Adafruit (`MAX_HOLES`).
+
+Los renders se hacen con `"C:\Program Files\FreeCAD 1.1\bin\freecad.exe" render_v3.py`. La v2 sigue en `respaldo_v2/`; lo que sigue describe la v2.
+
+---
+
 ## Impresión real
 
 <img src="impresion/timelapse_impresion.gif" width="480" alt="Timelapse de la impresión de la carcasa: las paredes de la cuña suben capa a capa, con un soporte de árbol bajo el panel inclinado y otras piezas al lado">
