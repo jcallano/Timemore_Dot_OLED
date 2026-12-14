@@ -119,6 +119,12 @@ Y, claro, una **Timemore Black Mirror Dot** (o una **BooKoo Mini**).
 - **[Manual de uso](./MANUAL.md):** controles, pantallas, preparación de pour-over, espresso y AeroPress, TDS y tu gusto, historial, puente con la Wendougee y solución de problemas.
 - **[Documentación técnica](./docs/TECNICO.md):** conexiones, compilación, cómo funciona por dentro y estructura del código.
 
+## Proyectos relacionados
+
+- **[Timemore_Dot_Core](https://github.com/jcallano/Timemore_Dot_Core):** el núcleo común (protocolos BLE, caudal, guías, batería). Este firmware lleva una copia en `firmware/src/core`.
+- **[Timemore_Dot_Panel](https://github.com/jcallano/Timemore_Dot_Panel):** el hermano grande, en desarrollo. Pantalla táctil de 7", dos encoders y temperatura del líquido con una PT100.
+- **[BLE Scale Translator Bridge](https://github.com/jcallano/BLE-_Scale_Translator_Bridge__Wendougee_E-Bar):** el puente original, del que nació este proyecto.
+
 ## In English
 
 **An open-source display and brewing assistant for the Timemore Black Mirror Dot scale.**
