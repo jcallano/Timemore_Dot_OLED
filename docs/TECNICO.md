@@ -307,7 +307,7 @@ Todo el firmware está en [`firmware/`](../firmware/); la carpeta y la pestaña 
 | `55_bookoo_bridge.ino` | Puente BooKoo: servidor GATT, anuncio, envío a la cafetera y sus comandos |
 | `77_compartir.ino` | Enviar pour-overs a Beanconqueror: WiFi, QR en la OLED, servidor web y cada café en el formato de importación |
 | `src/share_page.h` | La página que sirve el aparato para el envío (lista, nombres del usuario, gzip y enlace) |
-| `60_power.ino` | Batería, reposo (light sleep) y corte (deep sleep) |
+| `60_power.ino` | Batería, reposo (light sleep) y corte (deep sleep), con la lógica del núcleo (`src/core/power.*`: % de la celda, filtro, corte y política de reposo) |
 | `70_ota.ino` | Actualización por Bluetooth (servicio OTA y protocolo) |
 | `80_pantalla.ino` | Vistas, menú, visor, TDS, barra superior de las guías e icono de batería |
 | `82_pantalla_guia.ino` | Pantallas de las guías: paso, resumen y perfil en vivo del pour-over; pasos y resúmenes del espresso y la AeroPress |
@@ -318,7 +318,7 @@ Todo el firmware está en [`firmware/`](../firmware/); la carpeta y la pestaña 
 | `src/core/pour_segmenter.*` | **Módulo puro**: vertidos y toques de la tetera |
 | `src/core/bookoo_protocol.*` | **Módulo puro**: tramas BooKoo, en los dos sentidos (puente: peso, comandos de la cafetera y anuncio; cliente de la Mini: lectura del peso y órdenes) |
 | `src/core/selftest.*` | Autotest de los módulos puros (orden `x`) |
-| `src/core/` | **Núcleo común** con el panel de 7" (`Timemore_Dot_Core`): los módulos puros de arriba más `difluid_protocol`, `tds_sampler`, `brew_advisor`, `taste_model` y las guías `pour_guide` y `esp_guide`, que el firmware maneja como anfitrión. Es una copia: no se edita aquí, se trae del repo del núcleo con `tools/sync_core.ps1` (su versión, en `src/core/CORE_VERSION`) |
+| `src/core/` | **Núcleo común** con el panel de 7" ([`Timemore_Dot_Core`](https://github.com/jcallano/Timemore_Dot_Core)): los módulos puros de arriba más `difluid_protocol`, `tds_sampler`, `brew_advisor`, `taste_model`, las guías `pour_guide` y `esp_guide`, que el firmware maneja como anfitrión, `power` (batería y reposo) y `temperature` (PT100, aún sin uso en el OLED). Es una copia: no se edita aquí, se trae del repo del núcleo con `tools/sync_core.ps1` (su versión, en `src/core/CORE_VERSION`) |
 | `../tools/sync_core.ps1` | (fuera del sketch) Copia el núcleo común en `firmware/src/core` y anota su versión; `-Check` solo dice qué cambiaría |
 | `partitions.csv` | Tabla de particiones de 8 MB |
 | `../tools/oled_capture.js` | (fuera del sketch) Convierte los volcados de pantalla de la orden `s` en PNG |
