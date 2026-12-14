@@ -10,7 +10,7 @@ La misma cuña, más grande (**160 × 108 mm, 36 mm de alto delante y 86 mm detr
 
 - **Piezas:** `Carcasa.stl` (paredes y panel), `Base.stl` (suelo con los soportes) y los dos pisadores de la OLED. La base se atornilla desde abajo con 6 tornillos M3 × 10 a insertos M3 × 5 × Ø4,2 de la carcasa. Las 6 torretas de los insertos suben hasta el panel: así se imprimen sin soporte y la carcasa queda más rígida.
 - **Panel:** igual que la v2: mando a la izquierda y OLED 2,42" a la derecha, con sus pisadores y 4 insertos M2.5.
-- **UPS JL-1P con la 18650** (sustituye al portapilas y al TP4056): 4 torretas de 23 mm con inserto M2.5. Su USB-C de carga sale por la pared trasera.
+- **UPS JL-1P con la 18650** (sustituye al portapilas y al TP4056): 4 torretas excéntricas de 23 mm con inserto M2.5. Su USB-C de carga sale por la pared trasera.
 - **WeAct ESP32-S3-A:** detrás a la derecha, a 22 mm del suelo con los dupont hacia abajo; bastidor, horquilla y dos ganchos como en la v2. Sus USB-C salen por el lateral derecho.
 - **MAX31865** (25,4 × 27,9 mm): bajo la OLED, en dos torres de 10 mm (M2.5 rosca chapa) y un nervio bajo el borde de los pines, con las borneras hacia atrás.
 - **Placa de rieles de 30 × 30 mm** (3,3 V y GND): detrás a la izquierda, en 4 postes de 8 mm (M2 rosca chapa).
@@ -29,7 +29,7 @@ La misma cuña, más grande (**160 × 108 mm, 36 mm de alto delante y 86 mm detr
 **Revisión del 14/12/2026:**
 - Sin choques entre las piezas y los componentes, montada y durante la bajada de la carcasa.
 - Holguras más justas: el ESP32 queda a 1,0 mm del lateral y sus dupont a 0,6 mm de la base; el mando, a 1,0 mm del panel.
-- **Torretas del UPS (Ø6 con inserto de Ø3,5):** dejan solo 1,25 mm de pared alrededor del inserto. Bajo la placa del UPS hay sitio para Ø7 como mucho (3,7 mm libres alrededor del eje). Si al meter el inserto la torreta se abre, es mejor un tornillo M2.5 de rosca chapa en un agujero de Ø2,2, sin inserto.
+- **Torretas del UPS, excéntricas:** con Ø6, el inserto de Ø3,5 dejaba solo 1,25 mm de pared alrededor, y el portapilas queda a 3,7 mm del eje. Ahora siguen en Ø6 hacia el portapilas y engordan hacia los lados y hacia fuera (Ø8 desplazado 1 mm). La pared del inserto queda en 2,1 mm por los lados y 3,2 mm hacia fuera, más el nervio. Holgura con el UPS real: 0,57 mm. **Al meter el inserto, no aprietes de lado hacia el portapilas.**
 
 Los renders se hacen con `"C:\Program Files\FreeCAD 1.1\bin\freecad.exe" render_v3.py`. La v2 sigue en `respaldo_v2/`; lo que sigue describe la v2.
 

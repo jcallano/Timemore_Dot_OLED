@@ -70,7 +70,8 @@ ENC_BODY_H = 6.5
 # -X del módulo, portapilas debajo (21,5 mm). Va a lo largo de Y con el USB-C en la pared trasera.
 UPS_X = -25.0
 UPS_LIFT = 23.0
-UPS_POST_D = 6.0
+UPS_POST_D = 6.0                     # hacia el portapilas
+UPS_POST_BIG, UPS_POST_OFF = 8.0, 1.0   # el resto de la torreta: Ø8 desplazado 1 mm hacia fuera
 UPS_HOLES = [(-42.0, -8.2), (-42.0, 8.2), (42.0, -8.2), (42.0, 8.2)]
 UPS_PORT_TIP = -46.0
 UPS_PORT_ZC = 3.25
@@ -316,11 +317,16 @@ def make_base():
         for fy in (18.0, D - 18.0):
             base = base.cut(cyl(FOOT_D / 2.0, FOOT_DEPTH + 1, App.Vector(fx, fy, -1)))
 
-    # UPS: 4 torretas con inserto M2.5 y un nervio hacia fuera del portapilas
+    # UPS: 4 torretas con inserto M2.5 y un nervio hacia fuera del portapilas. Son excéntricas: hacia el
+    # portapilas (a 3,7 mm del eje) se quedan en Ø6, y hacia los lados y hacia fuera engordan, para que el
+    # inserto no abra la pared al meterlo en caliente.
     yc = ups_center_y()
     for (hx, hy) in UPS_HOLES:
         px, py = UPS_X + hy, yc - hx
+        away = -1.0 if hx > 0 else 1.0                  # sentido en Y que se aleja del portapilas
         base = base.fuse(cyl(UPS_POST_D / 2.0, UPS_LIFT + 0.5, App.Vector(px, py, T - 0.5)))
+        base = base.fuse(cyl(UPS_POST_BIG / 2.0, UPS_LIFT + 0.5,
+                             App.Vector(px, py + away * UPS_POST_OFF, T - 0.5)).common(inner))
         if hx > 0:
             base = base.fuse(box(px - 1.2, py - 6.0, T - 0.5, 2.4, 6.0, UPS_LIFT + 0.5))
         else:
