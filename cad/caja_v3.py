@@ -39,7 +39,7 @@ LIP_H, LIP_T, FITL = 4.0, 1.6, 0.25   # labio de centrado de la base y su holgur
 CLR = 0.25           # holgura de impresión por lado
 
 # cierre: torretas de la carcasa con inserto M3 x 5 x Ø4,2; tornillos M3 x 10 desde abajo
-POST_D, POST_H = 8.0, 14.0
+POST_D = 8.0
 INS_M3_D, INS_M3_L = 4.0, 7.0
 SCREW_D, HEAD_D, HEAD_H = 3.4, 6.5, 2.0
 FOOT_D, FOOT_DEPTH = 10.0, 1.0       # patas de goma adhesivas
@@ -74,7 +74,7 @@ UPS_POST_D = 6.0
 UPS_HOLES = [(-42.0, -8.2), (-42.0, 8.2), (42.0, -8.2), (42.0, 8.2)]
 UPS_PORT_TIP = -46.0
 UPS_PORT_ZC = 3.25
-USB_CUT = (12.5, 7.0, 2.0)           # hueco para la clavija USB-C (ancho, alto, radio)
+USB_CUT = (13.5, 8.5, 2.5)           # hueco para la clavija USB-C (ancho, alto, radio): cabe una funda gruesa
 
 # WeAct ESP32-S3-A (STEP oficial): 62,7 x 31,2, sin agujeros. Dupont hacia abajo; USB-C por el lateral derecho.
 ESP_L, ESP_W = 62.7, 31.2
@@ -229,9 +229,10 @@ def make_carcasa():
     outer, inner = wedge(0.0), wedge(T)
     body = outer.cut(inner).common(box(-W, -10, HB, 2 * W, D + 20, HBK + 10))
 
-    # torretas del cierre, pegadas a las paredes
+    # torretas del cierre, pegadas a las paredes. Suben hasta el panel: impresa con el panel en la cama,
+    # una torreta corta acabaría colgando hacia abajo y necesitaría soporte; así se sostiene sola.
     for (px, py) in post_spots():
-        body = body.fuse(cyl(POST_D / 2.0, POST_H, App.Vector(px, py, HB)).common(outer))
+        body = body.fuse(cyl(POST_D / 2.0, HBK, App.Vector(px, py, HB)).common(outer))
 
     # OLED: topes a los lados de la ventana y torretas de los pisadores
     win_w, win_h = MOD_W + 2 * CLR, MOD_H + 2 * CLR

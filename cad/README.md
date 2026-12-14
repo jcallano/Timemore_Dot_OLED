@@ -8,15 +8,28 @@
 
 La misma cuña, más grande (**160 × 108 mm, 36 mm de alto delante y 86 mm detrás**; la v2 medía 124 × 78 × 64) y con todas las aristas redondeadas (R5). La genera [`caja_v3.py`](caja_v3.py), que exporta las piezas y comprueba los choques con los componentes.
 
-- **Piezas:** `Carcasa.stl` (paredes y panel), `Base.stl` (suelo con los soportes) y los dos pisadores de la OLED. La base se atornilla desde abajo con 6 tornillos M3 × 10 a insertos M3 × 5 × Ø4,2 de la carcasa.
+- **Piezas:** `Carcasa.stl` (paredes y panel), `Base.stl` (suelo con los soportes) y los dos pisadores de la OLED. La base se atornilla desde abajo con 6 tornillos M3 × 10 a insertos M3 × 5 × Ø4,2 de la carcasa. Las 6 torretas de los insertos suben hasta el panel: así se imprimen sin soporte y la carcasa queda más rígida.
 - **Panel:** igual que la v2: mando a la izquierda y OLED 2,42" a la derecha, con sus pisadores y 4 insertos M2.5.
 - **UPS JL-1P con la 18650** (sustituye al portapilas y al TP4056): 4 torretas de 23 mm con inserto M2.5. Su USB-C de carga sale por la pared trasera.
 - **WeAct ESP32-S3-A:** detrás a la derecha, a 22 mm del suelo con los dupont hacia abajo; bastidor, horquilla y dos ganchos como en la v2. Sus USB-C salen por el lateral derecho.
 - **MAX31865** (25,4 × 27,9 mm): bajo la OLED, en dos torres de 10 mm (M2.5 rosca chapa) y un nervio bajo el borde de los pines, con las borneras hacia atrás.
 - **Placa de rieles de 30 × 30 mm** (3,3 V y GND): detrás a la izquierda, en 4 postes de 8 mm (M2 rosca chapa).
 - **Trasera:** GX16 de 3 pines para la PT100, interruptor MTS-103 y USB-C del UPS.
+- **Huecos de los USB-C:** 13,5 × 8,5 mm. El conector queda unos 2,5 mm por dentro de la pared, y en un hueco justo (12,5 × 7) una clavija con la funda gruesa no entraría hasta el fondo.
 
 **Medir antes de imprimir:** los agujeros de la placa de rieles (`RAILS_HOLE_IN`, ahora 2,5 mm del borde) y que el MAX31865 tenga los agujeros donde el de Adafruit (`MAX_HOLES`).
+
+**Impresión (PETG, boquilla 0,4):**
+- **Carcasa con el panel sobre la cama**, como se imprimió la v2. La cara visible sale lisa, las paredes quedan a 25° de la vertical y no necesita soportes. Las aristas redondeadas que tocan la cama pueden combarse un poco en las primeras capas.
+- **Base** plana, con el suelo sobre la cama. Las torretas del UPS (23 mm) y los ganchos del ESP32 salen sin soportes.
+- **Pisadores** planos, con el nervio hacia arriba.
+
+**Montaje:** la OLED con sus pisadores, el encoder, el GX16 y el interruptor van en la carcasa; el UPS, el ESP32, el MAX31865 y la placa de rieles, en la base. Se cablea con la carcasa al lado y se cierra bajándola sobre la base. `caja_v3.py` comprueba que nada se cruce en esa bajada. **Para cambiar la 18650 hay que sacar el UPS** (4 tornillos), porque el portapilas queda debajo de su placa.
+
+**Revisión del 14/12/2026:**
+- Sin choques entre las piezas y los componentes, montada y durante la bajada de la carcasa.
+- Holguras más justas: el ESP32 queda a 1,0 mm del lateral y sus dupont a 0,6 mm de la base; el mando, a 1,0 mm del panel.
+- **Torretas del UPS (Ø6 con inserto de Ø3,5):** dejan solo 1,25 mm de pared alrededor del inserto. Bajo la placa del UPS hay sitio para Ø7 como mucho (3,7 mm libres alrededor del eje). Si al meter el inserto la torreta se abre, es mejor un tornillo M2.5 de rosca chapa en un agujero de Ø2,2, sin inserto.
 
 Los renders se hacen con `"C:\Program Files\FreeCAD 1.1\bin\freecad.exe" render_v3.py`. La v2 sigue en `respaldo_v2/`; lo que sigue describe la v2.
 
